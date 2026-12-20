@@ -37,8 +37,69 @@ function harness(wordMarks = []) {
         }
         return structuredClone(state);
     }});
-    return {$, boxes, editor, state, calls, events};
+    return {$, boxes, editor, state, calls, events, context};
 }
+
+test('a follow-up scrolls once to the current quote across formatting, then allows a manual jump', async () => {
+    const h = harness();
+    h.state.chunks.push({id: 85, position: 29, status: 'pending', revision: 1, segments: []});
+    await h.editor.poll();
+    const [other, card] = h.$('#book-blocks').children;
+    const paragraph = new Element('p');
+    card.querySelectorAll = () => [paragraph];
+    const nodes = ['Önce. Ses ', 'silindi', 'arttı, durur', ' diye düşündüm.'].map((data, i) =>
+        ({data, parentElement: {closest: () => i === 1}}));
+    h.context.NodeFilter = {SHOW_TEXT: 4};
+    h.context.document.createTreeWalker = () => {
+        let i = 0;
+        return { nextNode() { return this.currentNode = nodes[i++]; } };
+    };
+    h.context.document.createRange = () => ({
+        setStart(node, index) { this.node = node; this.start = index; },
+        setEnd(node, index) { this.text = node.data.slice(this.start, index); },
+        getBoundingClientRect: () => ({top: 900}),
+    });
+    const highlights = new Map(), jumps = [];
+    h.$('.site-header').getBoundingClientRect = () => ({bottom: 100});
+    Object.assign(h.context.window, {CSS: {highlights}, Highlight: class extends Array {},
+        innerHeight: 800, scrollBy: options => jumps.push(options.top)});
+    h.state.editorial_stage = 'awaiting_followup';
+    h.state.chat = [{id: 7, role: 'assistant', kind: 'followup', status: 'complete',
+        content: '#30 — “Ses arttı, durur” ifadesini “Ses yükseldi” olarak değiştirelim mi?'}];
+    delete h.state.chunks;
+    await h.editor.poll();
+    assert.equal(other.classList.contains('block-question'), false);
+    assert.equal(card.classList.contains('block-question'), true);
+    assert.equal(highlights.get('editor-question').map(r => r.text).join(''), 'Ses arttı, durur');
+    await h.editor.poll();
+    assert.deepEqual(jumps, [520]);
+    const jump = descendants(h.$('#chat-messages')).find(n => n.tag === 'button');
+    jump.listeners.click();
+    assert.deepEqual(jumps, [520, 520]);
+    nodes[3].data = ' Ses arttı, durur';
+    h.state.chat.push({...h.state.chat[0], id: 8});
+    await h.editor.poll();
+    assert.equal(highlights.size, 0);
+    assert.equal(card.scrolls, 1);
+    h.state.editorial_stage = 'editing';
+    await h.editor.poll();
+    assert.equal(card.classList.contains('block-question'), false);
+    assert.equal(descendants(h.$('#chat-messages')).some(n => n.tag === 'button'), false);
+});
+
+test('a question without a matching quote focuses the block without taking over the reading dialog', async () => {
+    const h = harness();
+    h.state.editorial_stage = 'awaiting_followup';
+    h.state.chat = [{id: 1, role: 'assistant', kind: 'followup', status: 'complete', content: '#1 — Keep this paragraph?'}];
+    h.$('#reading-dialog').open = true;
+    await h.editor.poll();
+    const card = h.$('#book-blocks').children[0];
+    assert.equal(card.classList.contains('block-question'), true);
+    assert.equal(card.scrolls, undefined);
+    h.$('#reading-dialog').open = false;
+    descendants(h.$('#chat-messages')).find(n => n.tag === 'button').listeners.click();
+    assert.equal(card.scrolls, 1);
+});
 
 test('sending a question during a running edit interrupts the queue and starts chat', async () => {
     const h = harness();

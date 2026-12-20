@@ -30,6 +30,7 @@ return [
     'large_edit' => "I paused before saving a large change. The block is unchanged. Here’s a sample.\n\nCurrent wording\n:before\n\nProposed wording\n:after\n\nShould I retry with minimal corrections, skip this block, or apply the full proposed edit to this block only?",
     'large_edit_unsafe' => 'The proposed edit changes the length of this block too much to apply safely. I left it unchanged. Should I retry with minimal corrections or skip this block?',
     'large_edit_empty' => '(no text)',
+    'show_question_block' => 'Go to block',
     'chat_waiting_answer' => 'Waiting for your answer',
     'chat_message_required' => 'Please type a reply.',
     'chat_confirm_placeholder' => 'Approve the plan or tell me what to change…',

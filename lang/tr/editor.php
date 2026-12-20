@@ -30,6 +30,7 @@ return [
     'large_edit' => "Kapsamlı bir değişikliği kaydetmeden önce durdum. Bu blokta henüz hiçbir değişiklik yapmadım. Bir örnek paylaşayım.\n\nMevcut metin\n:before\n\nÖnerilen metin\n:after\n\nYalnızca küçük düzeltmelerle yeniden deneyeyim mi, bu bloğu atlayayım mı, yoksa önerinin tamamını sadece bu blokta uygulayayım mı?",
     'large_edit_unsafe' => 'Önerilen düzenleme bu bloğun uzunluğunu çok fazla değiştiriyor. Metne dokunmadım. Yalnızca küçük düzeltmelerle yeniden deneyeyim mi, yoksa bu bloğu atlayayım mı?',
     'large_edit_empty' => '(metin yok)',
+    'show_question_block' => 'İlgili bloğa git',
     'chat_waiting_answer' => 'Yanıtınız bekleniyor',
     'chat_message_required' => 'Lütfen bir yanıt yazın.',
     'chat_confirm_placeholder' => 'Planı onaylayın veya değiştirmek istediğiniz noktaları yazın…',

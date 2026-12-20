@@ -3,6 +3,40 @@ import { readingPosition } from './reading-position.js';
 import { paragraphStart } from './paragraph-start.js';
 import { appendFormatted, sliceRanges } from './italics';
 
+// Match the original quote only. A second quote is often the suggested rewrite.
+// Keep the DOM intact so Word revisions and paragraph offsets remain usable.
+function questionPassage(card, question) {
+    const quote = question.match(/[“"«]([^”"»\n]+)[”"»]/u)?.[1]?.trim();
+    if (!quote) return null;
+    let match = null;
+    for (const paragraph of card.querySelectorAll('p[data-source]')) {
+        const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+        const parts = [];
+        let text = '';
+        while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (node.parentElement.closest('del, .word-paragraph')) continue;
+            parts.push({node, start: text.length});
+            text += node.data;
+        }
+        const start = text.indexOf(quote);
+        if (start === -1) continue;
+        if (match || text.indexOf(quote, start + 1) !== -1) return null;
+        const ranges = [];
+        for (const {node, start: offset} of parts) {
+            const from = Math.max(0, start - offset);
+            const to = Math.min(node.data.length, start + quote.length - offset);
+            if (from >= to) continue;
+            const range = document.createRange();
+            range.setStart(node, from);
+            range.setEnd(node, to);
+            ranges.push(range);
+        }
+        match = {paragraph, ranges};
+    }
+    return match;
+}
+
 export function startBookEditor({ $, $$, request, t }) {
     const book = window.leBook, base = `/books/${book.id}`;
     const importDialog = $('#import-progress');
@@ -12,6 +46,41 @@ export function startBookEditor({ $, $$, request, t }) {
     const position = book.starts?.length ? readingPosition(book, $, t) : null;
     let state = {}, tokens = {}, polling = null, sending = false, chatSignature = '';
     const cards = new Map();
+    const scrollBehavior = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+    let questionCard, questionId, passage;
+    function currentQuestion() {
+        if (state.editorial_stage !== 'awaiting_followup') return null;
+        return state.chat?.findLast(item => item.role === 'assistant' && item.kind === 'followup');
+    }
+    function jumpToQuestion() {
+        if (!questionCard || $('#reading-dialog')?.open) return;
+        const behavior = scrollBehavior();
+        if (!passage) return questionCard.scrollIntoView({block: 'start', behavior});
+        const top = $('.site-header').getBoundingClientRect().bottom;
+        const offset = top + (window.innerHeight - top) * .4;
+        window.scrollBy({top: passage.ranges[0].getBoundingClientRect().top - offset, behavior});
+    }
+    function focusQuestion() {
+        const question = currentQuestion();
+        // Follow-up numbers are assigned by the server within the current run.
+        const number = Number(question?.content.match(/^#(\d+)\s+—/u)?.[1]);
+        const chunk = question && state.chunks?.find(item => item.position + 1 === number);
+        const card = chunk && cards.get(chunk.id);
+        if (questionId === question?.id && card === questionCard) return;
+        questionCard?.classList.remove('block-question');
+        passage?.paragraph.classList.remove('question-passage');
+        window.CSS?.highlights?.delete('editor-question');
+        questionCard = card;
+        questionId = question?.id;
+        passage = null;
+        if (!card) return;
+        card.classList.add('block-question');
+        passage = questionPassage(card, question.content);
+        if (passage && window.CSS?.highlights && window.Highlight) {
+            window.CSS.highlights.set('editor-question', new window.Highlight(...passage.ranges));
+        } else if (passage) passage.paragraph.classList.add('question-passage');
+        jumpToQuestion();
+    }
     let activeCard = null;
     function followEditing(queue) {
         const task = queue?.task;
@@ -30,7 +99,7 @@ export function startBookEditor({ $, $$, request, t }) {
         if (!activeCard) return;
         activeCard.classList.add('block-processing');
         if (!$('#reading-dialog')?.open) {
-            activeCard.scrollIntoView({block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+            activeCard.scrollIntoView({block: 'start', behavior: scrollBehavior()});
         }
     }
     const status = copy => { $('#chat-status').textContent = copy; };
@@ -168,7 +237,8 @@ export function startBookEditor({ $, $$, request, t }) {
         $('#chat-send').disabled = savingStart || sending || awaiting || (!$('#chat-input').value.trim() && state.editorial_stage !== 'awaiting_consent');
     }
     function renderChat(messages) {
-        const key = JSON.stringify(messages);
+        const question = currentQuestion();
+        const key = JSON.stringify([question?.id, messages]);
         if (key === chatSignature) { updateSend(); return; }
         chatSignature = key;
         const log = $('#chat-messages'), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -179,6 +249,13 @@ export function startBookEditor({ $, $$, request, t }) {
             const role = document.createElement('strong'); role.textContent = t(item.role === 'user' ? 'you' : 'editorial_assistant');
             const body = document.createElement('p'); body.textContent = item.content || t('chat_agree');
             entry.append(role, body);
+            if (item === question) {
+                const jump = document.createElement('button');
+                jump.type = 'button'; jump.className = 'button-secondary';
+                jump.textContent = t('show_question_block');
+                jump.addEventListener('click', jumpToQuestion);
+                entry.append(jump);
+            }
             if (item.status !== 'complete') {
                 const hint = document.createElement('p');
                 hint.className = item.status === 'pending' ? 'hint chat-pending' : 'hint';
@@ -206,6 +283,7 @@ export function startBookEditor({ $, $$, request, t }) {
             }
             if (position && 'pending_start' in update && !savingStart) position.marker(update.pending_start);
             followEditing(update.queue);
+            focusQuestion();
             return update.queue;
         }).finally(() => {
             // Keep the queue's connection error and retry control accessible.

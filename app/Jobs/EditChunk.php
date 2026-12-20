@@ -126,6 +126,7 @@ class EditChunk implements ShouldQueue
             }
             if ($withComment) {
                 $locale = $run->book->user->locale === 'en' ? 'English' : 'Turkish';
+                $system .= "\nWhen asking about a specific passage, put a short, unique, verbatim quote from the current block in double quotation marks first, before any suggested replacement. Omit formatting tags from the quote. This lets the reader locate the passage.";
                 $system .= "\nBefore any substantial rewrite, removal, insertion or reordering, return needs_followup=true with the original edited_text and one question in {$locale}. Quote a short passage, explain the proposed change and ask whether to keep it as is or make a specific correction. Do not perform the rewrite.";
                 $system .= "\nResponse format override: Return ONLY JSON with edited_text (the complete edited manuscript excerpt, preserving its original language and inline tags) and comment (a short, specific editorial observation about this block in {$locale}, explaining changes or issues relevant to the chosen instructions). Also return needs_followup (boolean) and question (a specific question in the UI language, or null). If this block materially deviates from the agreed editorial instructions or needs an author decision, set needs_followup=true and ask before editing it. Ordinary grammar corrections are not deviations. This is a finished manuscript: do not invent or rewrite content beyond the agreed scope. Never put commentary inside edited_text.";
             }
