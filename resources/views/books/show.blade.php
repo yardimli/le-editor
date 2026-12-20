@@ -14,6 +14,31 @@
         <div class="chat-heading"><h2 id="setup-title">{{ __('editor.editorial_chat') }}</h2></div>
         <div id="chat-messages" role="log" aria-live="polite" aria-label="{{ __('editor.editorial_chat') }}"></div>
         <form id="chat-form" class="chat-composer">
+            @if($yellowCount)
+                <label class="block text-sm mb-2">
+                    <input id="word-yellow" type="checkbox" @checked($book->original_formatting['share_yellow'] ?? false)>
+                    {{ __('editor.word_yellow', ['count' => min(32, $yellowCount)]) }}
+                </label>
+            @endif
+            @if($history && !$book->activeRun?->completed_chunks)
+                @php
+                    $paragraphs = $book->original_formatting['paragraphs'];
+                    $next = $paragraphs[$history['last']] ?? null;
+                @endphp
+                <fieldset id="word-history" class="mb-3 text-sm">
+                    <legend>{{ __('editor.word_last', ['number' => $history['last']]) }}</legend>
+                    @if($next)
+                        <p class="hint">{{ $history['last'] + 1 }} · {{ mb_substr($book->original_text, $next['start'], min(80, $next['end'] - $next['start'])) }}</p>
+                    @endif
+                    <label>{{ __('editor.word_start') }}
+                        <input id="word-start" type="number" required min="1" max="{{ count($paragraphs) }}" style="width:6rem"
+                            value="{{ $history['start'] ?? ($next ? $history['last'] + 1 : '') }}">
+                    </label>
+                    <label class="block mt-2"><input id="word-examples" type="checkbox" @checked($history['use_examples'] ?? false)>
+                        {{ __('editor.word_examples', ['count' => count($history['examples'])]) }}
+                    </label>
+                </fieldset>
+            @endif
             <label class="sr-only" for="chat-input">{{ __('editor.chat_request') }}</label>
             <textarea id="chat-input" rows="3" maxlength="4000" placeholder="{{ __('editor.chat_placeholder') }}"></textarea>
             <div class="chat-composer-actions"><span class="hint">{{ __('editor.chat_keyboard') }}</span><button class="button" id="chat-send">{{ __('editor.send') }}</button></div>

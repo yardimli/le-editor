@@ -1,5 +1,10 @@
 <?php
 return [
+    'word_yellow' => 'Kitaptaki :count sarı vurgunun önizlemesini sohbetle paylaş. Anlamlarını sohbette belirtin.',
+    'word_missing' => 'Orijinal Word dosyası bulunamadı. Değişiklikleri ve vurguları korumak için dışa aktarma durduruldu.',
+    'word_last' => 'Son izlenen metin değişikliği :number. paragrafta',
+    'word_start' => 'Başlangıç paragrafı (tümü için 1)',
+    'word_examples' => 'Düzenleme tarzını örnek alması için belgenin farklı yerlerinden :count önce/sonra örneğini yapay zekâyla paylaş.',
     'chat_opening' => 'Tamamlanmış kitabınızın ilk 5.000 kelimesini okuyup bir editörlük planı önereceğim. Kabul ediyorsanız boş bir mesaj gönderebilir veya planı oluşturmadan önce bana daha fazla bilgi verebilirsiniz.',
     'chat_paused' => 'Düzenleme duraklatıldı. Devam etmemi isteyebilir veya düzenleme planındaki değişiklikleri anlatabilirsiniz.',
     'chat_complete' => 'Düzenleme tamamlandı. Word’de insan incelemesi için izlenen değişiklikleri dışa aktarabilir veya planı değiştirmemi isteyebilirsiniz.',

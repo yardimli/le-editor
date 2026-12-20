@@ -31,6 +31,7 @@ export function chunkStyles(segments=[]) {
  let offset=0;return segments.flatMap(s=>{const after=s.type==='equal'||s.status!=='rejected';const result=(s[after?'styles':'before_styles']||[]).map(x=>({...x,start:x.start+offset,end:x.end+offset}));offset+=Array.from(s[after?'after':'before']).length;return result;});
 }
 export function styleNode(node, attrs={}) {
+ if(attrs.background==='#ffff00'){node.style.backgroundColor='#ffff00';node.style.color='#171717';}
  if(attrs.bold !== undefined)node.style.fontWeight=attrs.bold?'700':'400';
  if(attrs.underline)node.style.textDecoration='underline';
  if(attrs.strike)node.style.textDecoration=(attrs.underline?'underline ':'')+'line-through';

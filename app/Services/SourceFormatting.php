@@ -14,10 +14,14 @@ class SourceFormatting
             // Repair the display attributes without changing manuscript text or reviews.
             foreach ($format['runs'] ?? [] as $index => $span) {
                 $xml = $span['xml'] ?? '';
-                if (!str_contains($xml, 'auto') || str_contains($xml, '<!DOCTYPE')) continue;
+                $legacyHighlight = !isset($span['attributes']['background']) && str_contains($xml, 'highlight');
+                if ((!str_contains($xml, 'auto') && !$legacyHighlight) || str_contains($xml, '<!DOCTYPE')) continue;
                 $doc = new \DOMDocument;
                 if (!@$doc->loadXML($xml, LIBXML_NONET)) continue;
                 $xp = new \DOMXPath($doc); $xp->registerNamespace('w', OoxmlFormatting::NS);
+                if ($legacyHighlight && $xp->query('/w:rPr/w:highlight[@w:val="yellow"]')->length) {
+                    $format['runs'][$index]['attributes']['background'] = '#ffff00';
+                }
                 if ($xp->query('/w:rPr/w:color[@w:val="auto"]')->length) {
                     $format['runs'][$index]['attributes']['color'] = 'auto';
                 }
@@ -88,9 +92,35 @@ class SourceFormatting
 
     public function italicRanges(array $spans): array
     {
+        return $this->ranges($spans, 'italic', true);
+    }
+
+    public function yellowRanges(array $spans): array
+    {
+        return $this->ranges($spans, 'background', '#ffff00');
+    }
+
+    // Offsets refer to plain manuscript text, before inline italic tags.
+    public function yellowNotes(string $text, array $ranges, int $offset = 0, int $limit = 120): array
+    {
+        $notes = [];
+        $end = $offset + mb_strlen($text);
+        foreach ($ranges as [$a, $b]) {
+            $start = max($offset, $a);
+            $stop = min($end, $b);
+            if ($start >= $stop) continue;
+            $notes[] = ['start' => $start - $offset, 'end' => $stop - $offset,
+                'preview' => mb_substr($text, $start - $offset, min($limit, $stop - $start))];
+            if (count($notes) >= 100) break;
+        }
+        return $notes;
+    }
+
+    private function ranges(array $spans, string $attribute, bool|string $value): array
+    {
         $ranges = [];
         foreach ($spans as $span) {
-            if (!($span['attributes']['italic'] ?? false)) continue;
+            if (($span['attributes'][$attribute] ?? null) !== $value) continue;
             $last = array_key_last($ranges);
             if ($last !== null && $ranges[$last][1] === $span['start']) $ranges[$last][1] = $span['end'];
             else $ranges[] = [$span['start'], $span['end']];

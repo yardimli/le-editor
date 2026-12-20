@@ -16,6 +16,47 @@ class DocxFormattingTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_word_history_and_yellow_survive_an_overlapping_edit(): void
+    {
+        $docx = app(Docx::class);
+        $path = $docx->export('test', 'test', 'Test');
+        $zip = new ZipArchive;
+        $zip->open($path);
+        $zip->addFromString('word/document.xml', '<w:document xmlns:w="'.\App\Services\OoxmlFormatting::NS.'"><w:body><w:p>'
+            .'<w:del w:id="0" w:author="Human"><w:r><w:delText>old</w:delText></w:r></w:del>'
+            .'<w:ins w:id="1" w:author="Human"><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>yeni</w:t></w:r></w:ins>'
+            .'<w:r><w:rPr><w:b/><w:highlight w:val="yellow"/></w:rPr><w:t> söz</w:t></w:r>'
+            .'<w:r><w:t> &amp; more</w:t></w:r></w:p><w:p><w:r><w:t>Next</w:t></w:r></w:p></w:body></w:document>');
+        $zip->close();
+        try {
+            $import = $docx->import($path);
+            $format = $import['formatting'];
+            $this->assertSame(1, $format['revisions']['last']);
+            $this->assertSame('old söz & more', $format['revisions']['examples'][0]['before']);
+            $this->assertSame('yeni söz & more', $format['revisions']['examples'][0]['after']);
+            $this->assertSame([[0, 8]], app(SourceFormatting::class)->yellowRanges($format['runs']));
+            $target = "başka söz & more\n\nNext";
+            $out = $docx->export($import['text'], $target, 'Test', [], $path);
+            $edited = $docx->import($out);
+            $this->assertSame($target, $edited['text']);
+            $this->assertSame([[0, 9]], app(SourceFormatting::class)->yellowRanges($edited['formatting']['runs']));
+            $zip->open($out);
+            $xml = new \DOMDocument;
+            $xml->loadXML($zip->getFromName('word/document.xml'));
+            $zip->close();
+            $xp = new \DOMXPath($xml);
+            $xp->registerNamespace('w', \App\Services\OoxmlFormatting::NS);
+            $this->assertSame('old', $xp->evaluate('string(//w:del[@w:author="Human"])'));
+            $this->assertSame('yeni', $xp->evaluate('string(//w:ins[@w:author="Human"])'));
+            $this->assertSame('başka', $xp->evaluate('string(//w:ins[@w:author="LE Editor"])'));
+            $ids = array_map(fn ($n) => $n->nodeValue, iterator_to_array($xp->query('//@w:id')));
+            $this->assertCount(4, array_unique($ids), $xml->saveXML());
+        } finally {
+            unlink($path);
+            if (isset($out)) unlink($out);
+        }
+    }
+
     private function source(): string
     {
         $path = app(Docx::class)->export('Chapter One' . "\n\n" . 'Bold and italic text.', 'Chapter One' . "\n\n" . 'Bold and italic text.', 'Test');

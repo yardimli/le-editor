@@ -26,10 +26,11 @@ class Docx
             $xp->registerNamespace('w', self::NS);
             $paragraphs = []; $formatting = ['paragraphs' => [], 'runs' => []]; $offset = 0;
             $styles = new OoxmlFormatting($zip);
-            foreach ($xp->query('//w:body//w:p[not(ancestor::w:del)]') as $paragraph) {
+            $imported = [];
+            foreach ($xp->query('//w:body//w:p[not(ancestor::w:del)]') as $paragraphIndex => $paragraph) {
                 $text = ''; $paragraphStyle = $styles->paragraph($paragraph, $xp);
                 $start = $offset; $skippedHidden = false;
-                foreach ($xp->query('.//w:t[not(ancestor::w:del)] | .//w:br | .//w:tab', $paragraph) as $node) {
+                foreach ($xp->query('.//*[self::w:t or self::w:br or self::w:tab][not(ancestor::w:del)]', $paragraph) as $node) {
                     $runStyle = $styles->run($node, $xp, $paragraphStyle);
                     if (!$includeHidden && ($runStyle['attributes']['hidden'] ?? false)) { $skippedHidden = true; continue; }
                     $part = match ($node->localName) { 'br' => "\n", 'tab' => "\t", default => $node->textContent };
@@ -46,11 +47,13 @@ class Docx
                 }
                 // Hidden-only paragraphs must not leave empty blocks or shift formatting offsets.
                 if (!$includeHidden && $text === '' && ($skippedHidden || ($paragraphStyle['attributes']['hidden'] ?? false))) continue;
-                $formatting['paragraphs'][] = array_merge($paragraphStyle, ['start' => $start, 'end' => $offset]);
+                $imported[] = $paragraph;
+                $formatting['paragraphs'][] = array_merge($paragraphStyle, ['start' => $start, 'end' => $offset, 'index' => $paragraphIndex]);
                 $offset += 2;
                 $paragraphs[] = $text;
             }
             $text = implode("\n\n", $paragraphs);
+            $formatting['revisions'] = app(WordRevisions::class)->inspect($xp, $imported);
             if (trim($text) === '' || mb_strlen($text) > 1000000) { throw new RuntimeException('invalid_docx'); }
             return ['text' => $text, 'formatting' => $formatting, 'italics' => app(SourceFormatting::class)->italicRanges($formatting['runs']), 'complex' => $xp->query('//w:tbl | //w:drawing | //w:footnoteReference')->length > 0];
         } finally { $zip->close(); }
@@ -105,7 +108,7 @@ class Docx
                     $em = $prDoc->createElementNS(self::NS, 'w:i'); if (!$italic) $em->setAttributeNS(self::NS, 'w:val', '0'); $pr->appendChild($em);
                     if (!$inserted) {
                         $change = $prDoc->createElementNS(self::NS, 'w:rPrChange');
-                        foreach (['id' => '0', 'author' => $revisionAuthor, 'date' => gmdate('Y-m-d\TH:i:s\Z')] as $key => $value) $change->setAttributeNS(self::NS, 'w:'.$key, $value);
+                        foreach (['id' => 'new', 'author' => $revisionAuthor, 'date' => gmdate('Y-m-d\TH:i:s\Z')] as $key => $value) $change->setAttributeNS(self::NS, 'w:'.$key, $value);
                         $change->appendChild($prior); $pr->appendChild($change);
                     }
                     $properties = $prDoc->saveXML($pr);
@@ -114,7 +117,7 @@ class Docx
             }
             return $xml;
         };
-        $openParagraph = function (int $index, string $mark = '') use ($format): string {
+        $openParagraph = function (int $index, string $mark = '', bool $added = false) use ($format): string {
             $properties = $format['paragraphs'][$index]['xml'] ?? '';
             if ($mark) {
                 if (!$properties) $properties = '<w:pPr/> ';
@@ -127,10 +130,10 @@ class Docx
                 $rPr->appendChild($fragment->firstChild->firstChild->cloneNode(true));
                 $properties = $doc->saveXML($pr);
             }
-            return '<w:p data-le-source="'.$index.'">'.$properties;
+            $index = $format['paragraphs'][$index]['index'] ?? $index;
+            return '<w:p data-le-source="'.$index.'"'.($added && $format['paragraphs'] ? ' data-le-added="1"' : '').'>'.$properties;
         };
         $body = '';
-        $id = 0;
         $date = gmdate('Y-m-d\TH:i:s\Z');
         // Paragraph-sequence diff preserves real paragraphs; changed paragraphs contain word revisions.
         $old = explode("\n\n", $original);
@@ -180,17 +183,17 @@ class Docx
                     $markXml = '';
                     if ($i >= $a2 - $a1 || $i >= $b2 - $b1) {
                         $mark = $i >= $a2 - $a1 ? 'ins' : 'del';
-                        $markXml = '<w:'.$mark.' w:id="'.(++$id).'" w:author="'.$escape($revisionAuthor).'" w:date="'.$date.'"/>';
+                        $markXml = '<w:'.$mark.' w:id="new" w:author="'.$escape($revisionAuthor).'" w:date="'.$date.'"/>';
                     }
                     $sourceIndex = min($a1 + $i, max(0, count($old) - 1));
-                    $body .= $openParagraph($sourceIndex, $markXml);
+                    $body .= $openParagraph($sourceIndex, $markXml, $i >= $a2 - $a1);
                     $oldPosition = $oldOffsets[$a1 + $i] ?? mb_strlen($original);
                     $position = $newOffsets[$b1 + $i] ?? mb_strlen($current);
                     foreach (app(TextEditor::class)->diff($before, $after) as $segment) {
                         if ($segment['type'] === 'equal') { $body .= $formatted($segment['after'], $position); $position += mb_strlen($segment['after']); $oldPosition += mb_strlen($segment['before']); continue; }
                         foreach (['del' => 'before', 'ins' => 'after'] as $kind => $key) {
                             if ($segment[$key] !== '') {
-                                $body .= '<w:'.$kind.' w:id="'.(++$id).'" w:author="'.$escape($revisionAuthor).'" w:date="'.$date.'">'
+                                $body .= '<w:'.$kind.' w:id="new" w:author="'.$escape($revisionAuthor).'" w:date="'.$date.'">'
                                     .($kind === 'del' ? $formatted($segment[$key], $oldPosition, false, true) : $formatted($segment[$key], $position, true)).'</w:'.$kind.'>';
                             }
                         }
@@ -201,8 +204,9 @@ class Docx
                 }
             }
         }
-        $body = preg_replace_callback('/w:id="0"/', function () use (&$id) { return 'w:id="'.(++$id).'"'; }, $body);
         if ($sourcePath) return $this->setProofingLanguage($this->exportIntoSource($sourcePath, $body), $language);
+        $id = 0;
+        $body = preg_replace_callback('/w:id="new"/', function () use (&$id) { return 'w:id="'.(++$id).'"'; }, $body);
         $body = preg_replace('/ data-le-source="[0-9]+"/', '', $body);
         $path = tempnam(storage_path('app'), 'export-');
         $zip = new ZipArchive;
@@ -276,6 +280,9 @@ class Docx
             $doc = new DOMDocument; $doc->loadXML($zip->getFromName('word/document.xml'), LIBXML_NONET);
             $xp = new DOMXPath($doc); $xp->registerNamespace('w', self::NS);
             $originals = iterator_to_array($xp->query('//w:body//w:p[not(ancestor::w:del)]'));
+            $id = 0;
+            foreach ($xp->query('//@w:id') as $attr) $id = max($id, (int) $attr->nodeValue);
+            $replaced = [];
             $generated = new DOMDocument; $generated->loadXML('<root xmlns:w="'.self::NS.'">'.$body.'</root>', LIBXML_NONET);
             foreach (iterator_to_array($generated->documentElement->childNodes) as $paragraph) {
                 if (!$paragraph instanceof \DOMElement) continue;
@@ -283,14 +290,22 @@ class Docx
                 $anchor = $originals[$index] ?? null;
                 if (!$anchor) throw new RuntimeException('invalid_docx');
                 $gx = new DOMXPath($generated); $gx->registerNamespace('w', self::NS);
-                $visible = fn ($xpath, $p) => implode('', array_map(fn ($n) => match ($n->localName) { 'br' => "\n", 'tab' => "\t", default => $n->textContent }, iterator_to_array($xpath->query('.//w:t[not(ancestor::w:del)] | .//w:br | .//w:tab', $p))));
-                $unchanged = !$gx->query('.//w:ins | .//w:del | .//w:rPrChange', $paragraph)->length
+                $visible = fn ($xpath, $p) => implode('', array_map(fn ($n) => match ($n->localName) { 'br' => "\n", 'tab' => "\t", default => $n->textContent }, iterator_to_array($xpath->query('.//*[self::w:t or self::w:br or self::w:tab][not(ancestor::w:del)]', $p))));
+                $added = $paragraph->hasAttribute('data-le-added');
+                $paragraph->removeAttribute('data-le-added');
+                $changes = $gx->query('.//*[@w:id="new"]', $paragraph);
+                $unchanged = !$added && !$changes->length
                     && $visible($gx, $paragraph) === $visible($xp, $anchor);
+                foreach ($changes as $change) $change->setAttributeNS(self::NS, 'w:id', (string) ++$id);
                 // Retain original hyperlinks, bookmarks and drawings verbatim in untouched paragraphs.
                 $replacement = $unchanged ? $anchor->cloneNode(true) : $doc->importNode($paragraph, true);
+                if (!$added) {
+                    $replaced[$index] = true;
+                    if (!$unchanged) app(WordRevisions::class)->restore($xp, $anchor, $replacement, $id);
+                }
                 $anchor->parentNode->insertBefore($replacement, $anchor);
             }
-            foreach ($originals as $paragraph) $paragraph->parentNode?->removeChild($paragraph);
+            foreach ($replaced as $index => $_) $originals[$index]->parentNode?->removeChild($originals[$index]);
             $zip->addFromString('word/document.xml', $doc->saveXML());
             $settingsXml = $zip->getFromName('word/settings.xml');
             $settings = new DOMDocument;

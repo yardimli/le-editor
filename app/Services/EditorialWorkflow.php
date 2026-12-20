@@ -48,6 +48,11 @@ class EditorialWorkflow
             if (in_array($book->editorial_stage, ['awaiting_consent', 'restart_choice', 'restart_confirmation'])) return;
             if ($book->editorial_stage === 'awaiting_followup' && empty($data['prompt'])) return;
             $run = $book->activeRun;
+            if (!$run?->completed_chunks && !empty($book->original_formatting['revisions'])) {
+                if (empty($book->original_formatting['revisions']['start'])) return;
+                $this->start($book, 'current');
+                return;
+            }
             if ($run && $run->completed_chunks < $run->total_chunks) {
                 if (trim($book->prompt ?? '') === '') return;
                 $run->update(['status' => 'queued', 'error' => null, 'prompt' => $book->prompt,
@@ -69,12 +74,27 @@ class EditorialWorkflow
         $editor = app(TextEditor::class); $formatting = app(Italics::class); $styles = app(SourceFormatting::class);
         $text = $source === 'original' ? $book->original_text : $editor->rendered($book, true);
         $italics = $source === 'original' ? $styles->italicRanges($styles->forBook($book)['runs'] ?? []) : $formatting->book($book, true);
-        $parts = $editor->chunks($text, $book->chunk_size);
+        $format = $book->original_formatting;
+        $first = $format['revisions']['start'] ?? 1;
+        $boundary = $format['paragraphs'][$first - 1]['start'] ?? 0;
+        // A restart can have different text lengths. Locate the same source boundary.
+        $cut = $boundary;
+        if ($boundary && $text !== $book->original_text) {
+            $cut = $old = 0;
+            foreach ($editor->diff($book->original_text, $text) as $segment) {
+                if ($old >= $boundary) break;
+                $length = mb_strlen($segment['before']);
+                $cut += $segment['type'] === 'equal' ? min($boundary - $old, $length) : mb_strlen($segment['after']);
+                $old += $length;
+            }
+        }
+        $prefix = $editor->chunks(mb_substr($text, 0, $cut), $book->chunk_size);
+        $parts = array_merge($prefix, $editor->chunks(mb_substr($text, $cut), $book->chunk_size));
         if (!$parts) return;
         $originals = $editor->originalChunks($book->original_text, $parts);
         $book->activeRun?->update(['status' => 'cancelled']);
         $book->versions()->create(['text' => $text, 'italics' => $italics, 'reason' => 'chat_'.$source]);
-        $run = $book->runs()->create(['status' => 'queued', 'prompt' => $book->prompt, 'context' => $book->context,
+        $run = $book->runs()->create(['status' => 'queued', 'completed_chunks' => count($prefix), 'prompt' => $book->prompt, 'context' => $book->context,
             'model' => $book->user->default_model ?: config('editor.model'), 'reasoning_effort' => $book->user->reasoning_effort,
             'language' => $book->language, 'italicize' => true, 'chunk_size' => $book->chunk_size, 'total_chunks' => count($parts)]);
         $offset = 0;
@@ -83,7 +103,8 @@ class EditorialWorkflow
             foreach ($segments as &$segment) $segment['status'] = 'accepted';
             unset($segment);
             $segments = $formatting->apply($segments, $formatting->slice($italics, $offset, mb_strlen($input)));
-            $run->chunks()->create(['position' => $position, 'source' => $originals[$position], 'input_text' => $input, 'segments' => $segments]);
+            $run->chunks()->create(['position' => $position, 'status' => $position < count($prefix) ? 'completed' : 'pending',
+                'source' => $originals[$position], 'input_text' => $input, 'segments' => $segments]);
             $offset += mb_strlen($input);
         }
         $book->update(['active_run_id' => $run->id, 'text' => $text, 'italics' => $italics,

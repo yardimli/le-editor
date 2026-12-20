@@ -52,6 +52,7 @@ export function startBookEditor({ $, $$, request, t }) {
     function renderProgress() {
         const run = state.run, total = run?.total_chunks || state.chunk_count || 1;
         const completed = run?.completed_chunks || 0;
+        if ($('#word-history')) $('#word-history').disabled = completed > 0 || ['queued','running'].includes(run?.status);
         $('#work-progress').value = Math.round(completed / total * 100);
         $('#work-label').textContent = `${t(state.editorial_stage === 'awaiting_followup' ? 'chat_waiting_answer' : run?.status || 'no_run')} · ${completed} / ${total}`;
         $('#work-error').textContent = run?.error ? t(run.error) : '';
@@ -145,7 +146,10 @@ export function startBookEditor({ $, $$, request, t }) {
             await selectionWrites;
             if (selectionError) throw selectionError;
             const suggestion = activeSuggestions();
-            await request(`${base}/chat`, 'POST', {content, ...(suggestion ? {suggestion_id: suggestion.id, selection_version: drafts.get(suggestion.id)?.version || suggestion.selection_version} : {})});
+            const history = $('#word-history');
+            const scope = history && !history.disabled ? {start_paragraph: Number($('#word-start').value), use_examples: $('#word-examples').checked} : {};
+            if ($('#word-yellow')) scope.share_yellow = $('#word-yellow').checked;
+            await request(`${base}/chat`, 'POST', {content, ...scope, ...(suggestion ? {suggestion_id: suggestion.id, selection_version: drafts.get(suggestion.id)?.version || suggestion.selection_version} : {})});
             if ($('#chat-input').value === content) $('#chat-input').value = '';
             status(''); drafts.clear(); await refresh(true);
             window.dispatchEvent(new Event('queue-poll'));

@@ -1,5 +1,10 @@
 <?php
 return [
+    'word_yellow' => 'Share :count yellow highlight previews from across the book with chat. Explain what they mean.',
+    'word_missing' => 'The original Word file is missing. Export stopped to protect existing revisions and highlights.',
+    'word_last' => 'Last tracked text edit in paragraph :number',
+    'word_start' => 'Start at paragraph (1 for all)',
+    'word_examples' => 'Share :count before/after examples from across the document with the AI to match the editing style.',
     'chat_opening' => 'I will read the first 5,000 words and suggest an editorial plan for your finished manuscript. You can send an empty message if you agree, or tell me more before I start creating the plan.',
     'chat_paused' => 'Editing is paused. Tell me when to continue, or describe changes to the editorial plan.',
     'chat_complete' => 'The editorial pass is complete. You can export the tracked changes for human review in Word, or ask me to revise the plan.',

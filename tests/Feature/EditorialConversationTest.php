@@ -14,6 +14,45 @@ class EditorialConversationTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_word_continuation_skips_prefix_and_includes_approved_examples_and_highlights(): void
+    {
+        $book = $this->book();
+        $text = "Önce.\n\nYeni metin.";
+        $book->update(['text' => $text, 'original_text' => $text, 'editorial_stage' => 'ready',
+            'original_formatting' => ['paragraphs' => [['start' => 0, 'end' => 5], ['start' => 7, 'end' => 18]],
+                'runs' => [['start' => 7, 'end' => 11, 'attributes' => ['background' => '#ffff00']]],
+                'revisions' => ['last' => 1, 'examples' => [['before' => 'Evvel.', 'after' => 'Önce.']]]]]);
+        $this->get("/books/{$book->id}")->assertOk()->assertSee('word-start');
+        $this->getJson("/books/{$book->id}/state?all=1")->assertOk();
+        $this->postJson("/books/{$book->id}/chat", ['content' => 'Plan', 'start_paragraph' => 2])->assertOk();
+        $this->answer([], function ($args) {
+            $payload = json_decode($args[3], true);
+            $this->assertSame([], $payload['word_history']['examples']);
+            $this->assertSame([], $payload['yellow_examples']);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->postJson("/books/{$book->id}/chat", ['content' => 'Start', 'start_paragraph' => 2, 'use_examples' => true, 'share_yellow' => true])->assertOk();
+        $this->answer(['action' => 'start', 'prompt' => 'Review yellow words.'], function ($args) {
+            $payload = json_decode($args[3], true);
+            $this->assertSame('Evvel.', $payload['word_history']['examples'][0]['before']);
+            $this->assertSame('Yeni', $payload['yellow_in_excerpt'][0]['preview']);
+            $this->assertSame('Yeni', $payload['yellow_examples'][0]['preview']);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $run = $book->fresh()->activeRun;
+        $this->assertSame(1, $run->completed_chunks);
+        $this->assertSame("Önce.\n\n", $run->chunks[0]->source);
+        $this->assertSame('completed', $run->chunks[0]->status);
+        $this->assertSame('pending', $run->chunks[1]->status);
+        $this->answer(['edited_text' => 'Yeni metin.', 'comment' => 'Reviewed.'], function ($args) {
+            $this->assertStringContainsString('yellow_highlights', $args[3]);
+            $this->assertStringContainsString('Yeni metin.', $args[3]);
+            $this->assertStringNotContainsString('Önce', $args[3]);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame($text, app(TextEditor::class)->rendered($book->fresh(), true));
+    }
+
     private function book(): Book
     {
         $user = User::factory()->create(['locale' => 'en', 'default_model' => 'test/model']);

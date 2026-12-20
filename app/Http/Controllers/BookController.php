@@ -56,11 +56,22 @@ class BookController extends Controller
     public function chat(Request $request, Book $book)
     {
         $this->owner($book);
-        $data = $request->validate(['content' => 'present|nullable|string|max:4000', 'suggestion_id' => 'nullable|integer', 'selection_version' => 'required_with:suggestion_id|integer']);
+        $data = $request->validate(['content' => 'present|nullable|string|max:4000', 'suggestion_id' => 'nullable|integer', 'selection_version' => 'required_with:suggestion_id|integer',
+            'start_paragraph' => 'sometimes|integer|min:1', 'use_examples' => 'sometimes|boolean', 'share_yellow' => 'sometimes|boolean']);
         DB::transaction(function () use ($book, $data) {
             $user = \App\Models\User::lockForUpdate()->findOrFail($book->user_id);
             $locked = Book::lockForUpdate()->findOrFail($book->id);
             abort_if($locked->editorialMessages()->where('status', 'pending')->exists(), 409, __('editor.chat_pending'));
+            $format = $locked->original_formatting;
+            if ($format && isset($data['share_yellow'])) {
+                $format['share_yellow'] = (bool) $data['share_yellow'];
+            }
+            if (!empty($format['revisions']['last']) && !$locked->activeRun?->completed_chunks && isset($data['start_paragraph'])) {
+                abort_unless(isset($format['paragraphs'][$data['start_paragraph'] - 1]), 422);
+                $format['revisions']['start'] = (int) $data['start_paragraph'];
+                $format['revisions']['use_examples'] = (bool) ($data['use_examples'] ?? false);
+            }
+            if ($format !== $locked->original_formatting) $locked->update(['original_formatting' => $format]);
             $selection = [];
             if (!empty($data['suggestion_id'])) {
                 $suggestion = $locked->editorialMessages()->lockForUpdate()->findOrFail($data['suggestion_id']);
@@ -139,7 +150,21 @@ class BookController extends Controller
     public function show(Book $book, TextEditor $editor)
     {
         $this->owner($book);
+        $format = $book->original_formatting;
+        if (!isset($format['revisions']) && $book->original_path && Storage::exists($book->original_path)) {
+            try {
+                $source = app(Docx::class)->import(Storage::path($book->original_path));
+                if ($source['text'] === $book->original_text) {
+                    $format = $source['formatting'];
+                    $book->update(['original_formatting' => $format]);
+                }
+            } catch (\RuntimeException $e) {
+                report($e);
+            }
+        }
         return view('books.show', [
+            'history' => $format['revisions'] ?? [],
+            'yellowCount' => count(app(\App\Services\SourceFormatting::class)->yellowRanges($format['runs'] ?? [])),
             'book' => $book,
             'presets' => PromptTemplate::whereNull('user_id')->orWhere('user_id', auth()->id())->get()->sortBy(fn ($preset) => str_starts_with($preset->slug ?? '', 'editorial-') ? 0 : 1),
             'runs' => $book->runs()->latest()->get(),
@@ -525,11 +550,20 @@ class BookController extends Controller
         return response()->json(['ok' => true]);
     }
 
+    private function exportSource(Book $book): ?string
+    {
+        if (Storage::exists($book->original_path)) return Storage::path($book->original_path);
+        $format = $book->original_formatting;
+        abort_if(!empty($format['revisions']) || app(\App\Services\SourceFormatting::class)->yellowRanges($format['runs'] ?? []) !== [],
+            409, __('editor.word_missing'));
+        return null;
+    }
+
     public function export(Request $request, Book $book, TextEditor $editor, Docx $docx)
     {
         $this->owner($book);
         set_time_limit(240);
-        $path = $docx->export($book->original_text, $editor->rendered($book, true), $book->title, app(\App\Services\Italics::class)->book($book, true), Storage::exists($book->original_path) ? Storage::path($book->original_path) : null, $book->language, $request->user()->revision_author ?? 'LE Editor');
+        $path = $docx->export($book->original_text, $editor->rendered($book, true), $book->title, app(\App\Services\Italics::class)->book($book, true), $this->exportSource($book), $book->language, $request->user()->revision_author ?? 'LE Editor');
         return response()->download($path, app(\App\Services\ExportFilename::class)->next($book),
             ['Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'])->deleteFileAfterSend();
     }
@@ -540,7 +574,7 @@ class BookController extends Controller
         set_time_limit(240);
         $downloads = app(\App\Services\PreparedDownload::class);
         $downloads->cleanup(auth()->id());
-        $path = $docx->export($book->original_text, $editor->rendered($book, true), $book->title, app(\App\Services\Italics::class)->book($book, true), Storage::exists($book->original_path) ? Storage::path($book->original_path) : null, $book->language, $request->user()->revision_author ?? 'LE Editor');
+        $path = $docx->export($book->original_text, $editor->rendered($book, true), $book->title, app(\App\Services\Italics::class)->book($book, true), $this->exportSource($book), $book->language, $request->user()->revision_author ?? 'LE Editor');
         $token = $downloads->store($book, $path, app(\App\Services\ExportFilename::class)->next($book));
         return response()->json(['url'=>route('books.prepared-download', [$book, $token])]);
     }
