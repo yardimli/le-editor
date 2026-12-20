@@ -1,19 +1,75 @@
 import { sliceStyles } from './source-styles.js';
+import { readingPosition } from './reading-position.js';
+import { paragraphStart } from './paragraph-start.js';
 import { appendFormatted, sliceRanges } from './italics';
 
 export function startBookEditor({ $, $$, request, t }) {
     const book = window.leBook, base = `/books/${book.id}`;
+    const position = book.starts?.length ? readingPosition(book, $, t) : null;
     let state = {}, tokens = {}, polling = null, sending = false, chatSignature = '';
     let selectionWrites = Promise.resolve(), selectionError = null;
     const cards = new Map(), drafts = new Map();
     const status = copy => { $('#chat-status').textContent = copy; };
+    let savingStart = false;
+    const updateStart = position && paragraphStart($('#book-blocks'), $('#paragraph-start'), async paragraph => {
+        savingStart = true;
+        updateSend();
+        try {
+            const {paragraph: number} = await request(`${base}/start-paragraph`, 'PATCH', {
+                paragraph: position.numberAt(Number(paragraph.dataset.source)),
+            });
+            position.select(number);
+            status(t('start_saved').replace(':number', number));
+        } catch (error) { status(error.message); }
+        finally { savingStart = false; updateSend(); }
+    });
+    // Word revisions are a read-only layer over the original manuscript. Only
+    // the source side of an editor replacement can carry those annotations.
+    function wordNode(mark) {
+        const node = document.createElement({insert:'ins', delete:'del', format:'span'}[mark.type]);
+        node.className = 'word-revision word-' + mark.type;
+        node.title = [t('word_' + mark.type), mark.author].filter(Boolean).join(' · ');
+        if (mark.text) node.textContent = mark.text;
+        if (mark.text === '¶') node.classList.add('word-paragraph');
+        return node;
+    }
+    function appendSource(parent, text, ranges, styles, start, marks, shown) {
+        const chars = Array.from(text), end = start + chars.length;
+        const local = marks.filter(m => m.start === m.end
+            ? !shown.has(m) && m.start >= start && m.start <= end
+            : m.start < end && m.end > start);
+        if (!local.length) return appendFormatted(parent, text, ranges, styles);
+        const bounds = [...new Set([start, end, ...local.flatMap(m => [Math.max(start, m.start), Math.min(end, m.end)])])].sort((a,b) => a-b);
+        for (const [index, a] of bounds.entries()) {
+            for (const mark of local) {
+                if (mark.start !== a || mark.end !== a) continue;
+                parent.append(wordNode(mark));
+                shown.add(mark);
+            }
+            const b = bounds[index + 1];
+            if (b === undefined) break;
+            let target = parent;
+            for (const mark of local) {
+                if (mark.start > a || mark.end < b) continue;
+                const wrapper = wordNode(mark);
+                target.append(wrapper);
+                target = wrapper;
+            }
+            appendFormatted(target, chars.slice(a-start, b-start).join(''),
+                sliceRanges(ranges || [], a-start, b-a), sliceStyles(styles || [], a-start, b-a));
+        }
+    }
     function renderBlocks(chunks) {
         const ids = new Set(chunks.map(chunk => chunk.id));
         for (const [id, card] of cards) if (!ids.has(id)) { card.remove(); cards.delete(id); }
+        let source = 0;
         for (const chunk of chunks) {
+            let offsetInBook = source;
+            for (const s of chunk.segments || []) source += Array.from(s.before).length;
             let card = cards.get(chunk.id);
             if (!card) {
                 card = document.createElement('article'); card.className = 'manuscript-sheet chunk-sheet';
+                card.id = `block-${chunk.id}`;
                 cards.set(chunk.id, card); $('#book-blocks').append(card);
             }
             const signature = `${chunk.revision}-${chunk.status}`;
@@ -22,11 +78,21 @@ export function startBookEditor({ $, $$, request, t }) {
             const toolbar = document.createElement('div'); toolbar.className = 'manuscript-toolbar block-toolbar';
             const count = document.createElement('strong');
             const edits = (chunk.segments || []).filter(segment => segment.type !== 'equal' && segment.status !== 'rejected').length;
+            const last = chunk === chunks.at(-1);
+            const marks = (book.wordMarks || []).filter(m => m.start === m.end
+                ? m.start >= offsetInBook && (m.start < source || (last && m.start === source))
+                : m.start < source && m.end > offsetInBook);
+            const shown = new Set();
             count.textContent = `#${chunk.position + 1} · ${t('block_edits')}: ${edits}`;
+            if (marks.length) count.textContent += ` · ${t('word_changes')}: ${new Set(marks.map(m => m.id)).size}`;
             toolbar.append(count); card.append(toolbar);
             const view = document.createElement('div'); view.className = 'manuscript-text review-paragraphs'; view.dataset.review = ''; card.append(view);
             let paragraph;
-            const nextParagraph = () => { paragraph = document.createElement('p'); view.append(paragraph); };
+            const nextParagraph = (local = 0) => {
+                paragraph = document.createElement('p');
+                paragraph.dataset.source = offsetInBook + local;
+                view.append(paragraph);
+            };
             nextParagraph();
             for (const segment of chunk.segments || []) {
                 if (segment.type === 'equal' || segment.status === 'rejected') {
@@ -35,26 +101,35 @@ export function startBookEditor({ $, $$, request, t }) {
                     const italics = segment.status === 'rejected' ? segment.before_italics : segment.italics;
                     let offset = 0;
                     text.split('\n\n').forEach((part, index) => {
-                        if (index) { nextParagraph(); offset += 2; }
+                        if (index) { offset += 2; nextParagraph(offset); }
                         const length = Array.from(part).length;
-                        appendFormatted(paragraph, part, sliceRanges(italics || [], offset, length), sliceStyles(styles || [], offset, length));
+                        appendSource(paragraph, part, sliceRanges(italics || [], offset, length), sliceStyles(styles || [], offset, length),
+                            offsetInBook + offset, marks, shown);
                         offset += length;
                     });
                 } else {
                     const change = document.createElement('span'); change.className = 'change'; change.dataset.status = 'pending';
-                    if (segment.before) { const del = document.createElement('del'); appendFormatted(del, segment.before, segment.before_italics, segment.before_styles); change.append(del); }
+                    if (segment.before) {
+                        const del = document.createElement('del');
+                        appendSource(del, segment.before, segment.before_italics, segment.before_styles, offsetInBook, marks, shown);
+                        change.append(del);
+                    }
                     if (segment.after) { const ins = document.createElement('ins'); appendFormatted(ins, segment.after, segment.italics, segment.styles); change.append(ins); }
                     paragraph.append(change);
                 }
+                offsetInBook += Array.from(segment.before).length;
             }
+            if (!chunk.segments?.length) for (const mark of marks) paragraph.append(wordNode(mark));
         }
+        position?.render(state.run, chunks);
     }
     function renderProgress() {
         const run = state.run, total = run?.total_chunks || state.chunk_count || 1;
         const completed = run?.completed_chunks || 0;
-        if ($('#word-history')) $('#word-history').disabled = completed > 0 || ['queued','running'].includes(run?.status);
         $('#work-progress').value = Math.round(completed / total * 100);
-        $('#work-label').textContent = `${t(state.editorial_stage === 'awaiting_followup' ? 'chat_waiting_answer' : run?.status || 'no_run')} · ${completed} / ${total}`;
+        const label = state.can_resume ? 'editing_paused' : state.editorial_stage === 'awaiting_followup' ? 'chat_waiting_answer' : run?.status || 'no_run';
+        $('#work-label').textContent = `${t(label)} · ${completed} / ${total}`;
+        $('#resume-work').classList.toggle('hidden', !state.can_resume);
         $('#work-error').textContent = run?.error ? t(run.error) : '';
         $('#pause-work').classList.toggle('hidden', !['queued', 'running'].includes(run?.status) && !state.chat?.some(item => item.status === 'pending'));
     }
@@ -63,7 +138,8 @@ export function startBookEditor({ $, $$, request, t }) {
     }
     function updateSend() {
         const awaiting = state.chat?.some(item => item.status === 'pending');
-        $('#chat-send').disabled = sending || awaiting || (!$('#chat-input').value.trim() && state.editorial_stage !== 'awaiting_consent' && !activeSuggestions());
+        updateStart?.(!sending && !savingStart && !awaiting && !['queued','running'].includes(state.run?.status));
+        $('#chat-send').disabled = savingStart || sending || awaiting || (!$('#chat-input').value.trim() && state.editorial_stage !== 'awaiting_consent' && !activeSuggestions());
     }
     function saveSelection(item, selected) {
         const draft = drafts.get(item.id) || {selected: item.selected || [], version: item.selection_version};
@@ -127,6 +203,7 @@ export function startBookEditor({ $, $$, request, t }) {
             $('#book-title').textContent = state.title;
             renderChat(state.chat || []); renderProgress();
             if (update.chunks) renderBlocks(update.chunks);
+            if (position && 'pending_start' in update && !savingStart) position.marker(update.pending_start);
             return update.queue;
         }).finally(() => { polling = null; });
         return polling;
@@ -146,15 +223,24 @@ export function startBookEditor({ $, $$, request, t }) {
             await selectionWrites;
             if (selectionError) throw selectionError;
             const suggestion = activeSuggestions();
-            const history = $('#word-history');
-            const scope = history && !history.disabled ? {start_paragraph: Number($('#word-start').value), use_examples: $('#word-examples').checked} : {};
-            if ($('#word-yellow')) scope.share_yellow = $('#word-yellow').checked;
+            const scope = position?.scope() || {};
             await request(`${base}/chat`, 'POST', {content, ...scope, ...(suggestion ? {suggestion_id: suggestion.id, selection_version: drafts.get(suggestion.id)?.version || suggestion.selection_version} : {})});
             if ($('#chat-input').value === content) $('#chat-input').value = '';
             status(''); drafts.clear(); await refresh(true);
             window.dispatchEvent(new Event('queue-poll'));
         } catch (error) { status(error.message); }
         finally { sending = false; chatSignature = ''; renderChat(state.chat || []); }
+    });
+    $('#resume-work').addEventListener('click', async event => {
+        if (!state.can_resume || sending || savingStart) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            await request(`${base}/resume`, 'POST', {run_id: state.run.id});
+            await refresh(true);
+            window.dispatchEvent(new Event('queue-poll'));
+        } catch (error) { status(error.message); }
+        finally { button.disabled = false; }
     });
     $('#pause-work').addEventListener('click', async event => {
         event.target.disabled = true;

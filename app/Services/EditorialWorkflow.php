@@ -5,20 +5,45 @@ use App\Models\Book;
 
 class EditorialWorkflow
 {
+    public function opening(Book $book): string
+    {
+        $locale = $book->user->locale;
+        $counts = app(WordRevisions::class)->counts($book->original_formatting ?? []);
+        $lines = [];
+        if ($counts['edits']) $lines[] = trans_choice('editor.opening_changes', $counts['edits'], [], $locale);
+        if ($counts['yellow']) $lines[] = trans_choice('editor.opening_yellow', $counts['yellow'], [], $locale);
+        $lines[] = trans('editor.chat_opening', [], $locale);
+        return implode("\n\n", $lines);
+    }
+
     public function say(Book $book, string $key, string $kind = 'event'): void
     {
         $book->editorialMessages()->create(['role' => 'assistant', 'kind' => $kind,
-            'content' => trans('editor.'.$key, [], $book->user->locale)]);
+            'content' => $kind === 'opening' ? $this->opening($book) : trans('editor.'.$key, [], $book->user->locale)]);
     }
 
     // Called with the account lease and book row locked. Chat never starts a second worker.
     public function apply(Book $book, array $data): void
     {
         $action = $data['action'] ?? 'reply';
+        if (in_array($action, ['inspect','not_found','locate'])) {
+            if ($book->editorial_stage === 'editing') $book->update(['editorial_stage' => 'paused']);
+            if ($action === 'not_found') return;
+        }
+        if (isset($data['range'])) {
+            $format = $book->original_formatting ?? [];
+            $format['last_target'] = $data['range'];
+            if ($action !== 'inspect') {
+                $format['pending_target'] = $data['range'];
+                unset($format['start_pending']);
+            }
+            $book->update(['original_formatting' => $format]);
+        }
+        if (in_array($action, ['inspect','locate'])) return;
         if (!empty($data['prompt'])) {
             $book->update(['prompt' => $data['prompt'], 'prompt_version' => $book->prompt_version + 1, 'learn' => false]);
             $book->promptRevisions()->create(['prompt' => $data['prompt'], 'reason' => 'chat']);
-            if ($book->activeRun) $book->activeRun->update(['prompt' => $data['prompt']]);
+            if ($book->activeRun && !$book->activeRun->completed_chunks && $action !== 'pass') $book->activeRun->update(['prompt' => $data['prompt']]);
         }
         if ($action === 'reply' && $book->editorial_stage === 'editing') {
             if (empty($data['suggestions'])) $book->activeRun?->update(['status' => 'queued']);
@@ -44,12 +69,16 @@ class EditorialWorkflow
         }
         if ($action === 'confirm_restart' && $book->editorial_stage === 'restart_confirmation' && $book->restart_source) {
             $this->start($book, $book->restart_source);
-        } elseif (in_array($action, ['start', 'resume'])) {
+        } elseif (in_array($action, ['start', 'resume', 'pass'])) {
             if (in_array($book->editorial_stage, ['awaiting_consent', 'restart_choice', 'restart_confirmation'])) return;
             if ($book->editorial_stage === 'awaiting_followup' && empty($data['prompt'])) return;
             $run = $book->activeRun;
-            if (!$run?->completed_chunks && !empty($book->original_formatting['revisions'])) {
-                if (empty($book->original_formatting['revisions']['start'])) return;
+            if (!empty($book->original_formatting['pending_target'])) {
+                $this->start($book, 'current');
+                return;
+            }
+            if (!empty($book->original_formatting['start_pending']) ||
+                (!$book->canResumeEditing() && !$run?->completed_chunks && ($book->original_formatting['start_paragraph'] ?? $book->original_formatting['revisions']['start'] ?? 1) > 1)) {
                 $this->start($book, 'current');
                 return;
             }
@@ -75,7 +104,19 @@ class EditorialWorkflow
         $text = $source === 'original' ? $book->original_text : $editor->rendered($book, true);
         $italics = $source === 'original' ? $styles->italicRanges($styles->forBook($book)['runs'] ?? []) : $formatting->book($book, true);
         $format = $book->original_formatting;
-        $first = $format['revisions']['start'] ?? 1;
+        if (isset($format['pending_target'])) {
+            $pieces = app(EditorialPassage::class)->partition($book, $format['pending_target'], $source === 'original');
+            if (!$pieces) {
+                unset($format['pending_target']);
+                $book->update(['original_formatting' => $format, 'editorial_stage' => 'paused']);
+                $this->say($book, $pieces === [] ? 'no_prior_edits' : 'location_missing');
+                return;
+            }
+            $this->targeted($book, $pieces, $format, $source);
+            return;
+        }
+        $first = $book->editorial_stage === 'restart_confirmation' && empty($format['start_pending'])
+            ? 1 : ($format['start_paragraph'] ?? $format['revisions']['start'] ?? 1);
         $boundary = $format['paragraphs'][$first - 1]['start'] ?? 0;
         // A restart can have different text lengths. Locate the same source boundary.
         $cut = $boundary;
@@ -107,7 +148,29 @@ class EditorialWorkflow
                 'source' => $originals[$position], 'input_text' => $input, 'segments' => $segments]);
             $offset += mb_strlen($input);
         }
-        $book->update(['active_run_id' => $run->id, 'text' => $text, 'italics' => $italics,
+        unset($format['start_pending']);
+        $book->update(['original_formatting' => $format, 'active_run_id' => $run->id, 'text' => $text, 'italics' => $italics,
+            'editorial_stage' => 'editing', 'editorial_question' => null, 'restart_source' => null,
+            'editorial_plan' => $book->editorial_plan ?? [], 'learn' => false, 'version' => $book->version + 1]);
+        $book->unsetRelation('activeRun');
+    }
+
+    private function targeted(Book $book, array $pieces, array $format, string $source): void
+    {
+        $text = implode('', array_column($pieces, 'input'));
+        $italics = app(Italics::class)->ranges(array_merge(...array_column($pieces, 'parts')));
+        $book->versions()->create(['text' => $text, 'italics' => $italics, 'reason' => 'chat_'.$source]);
+        if ($book->activeRun?->isActive()) $book->activeRun->update(['status' => 'cancelled']);
+        $run = $book->runs()->create(['status' => 'queued', 'prompt' => $book->prompt, 'context' => $book->context,
+            'model' => $book->user->default_model ?: config('editor.model'), 'reasoning_effort' => $book->user->reasoning_effort,
+            'language' => $book->language, 'italicize' => true, 'chunk_size' => $book->chunk_size,
+            'total_chunks' => count($pieces), 'completed_chunks' => count(array_filter($pieces, fn ($p) => !$p['edit']))]);
+        foreach ($pieces as $position => $piece) {
+            $run->chunks()->create(['position' => $position, 'status' => $piece['edit'] ? 'pending' : 'completed',
+                'source' => $piece['source'], 'input_text' => $piece['input'], 'segments' => $piece['parts']]);
+        }
+        unset($format['pending_target'], $format['start_pending']);
+        $book->update(['original_formatting' => $format, 'active_run_id' => $run->id, 'text' => $text, 'italics' => $italics,
             'editorial_stage' => 'editing', 'editorial_question' => null, 'restart_source' => null,
             'editorial_plan' => $book->editorial_plan ?? [], 'learn' => false, 'version' => $book->version + 1]);
         $book->unsetRelation('activeRun');

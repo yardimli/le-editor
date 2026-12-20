@@ -7,6 +7,31 @@ use DOMXPath;
 
 class WordRevisions
 {
+    public function counts(array $format): array
+    {
+        $marks = $format['word_marks'] ?? [];
+        return [
+            'edits' => count(array_unique(array_column($marks, 'id'))),
+            'yellow' => count(app(SourceFormatting::class)->yellowRanges($format['runs'] ?? [])),
+        ];
+    }
+
+    // Display offsets use the visible source text. Deleted words and paragraph
+    // marks occupy no characters in that text, even when Word splits their runs.
+    public static function mark(array &$marks, DOMElement $change, string $type, int $start, int $end, string $text = ''): void
+    {
+        $id = $change->getAttributeNS(OoxmlFormatting::NS, 'id');
+        $author = $change->getAttributeNS(OoxmlFormatting::NS, 'author');
+        $last = array_key_last($marks);
+        if ($last !== null && $marks[$last]['id'] === $id && $marks[$last]['type'] === $type
+            && $marks[$last]['end'] === $start && $text !== '¶') {
+            $marks[$last]['end'] = $end;
+            $marks[$last]['text'] .= $text;
+            return;
+        }
+        $marks[] = compact('id', 'type', 'start', 'end', 'text', 'author');
+    }
+
     /**
      * Reapply the source revision wrappers on the original-text axis. A new
      * insertion consumes no source characters. A new deletion still does.

@@ -14,7 +14,102 @@ class EditorialConversationTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_word_continuation_skips_prefix_and_includes_approved_examples_and_highlights(): void
+    public function test_opening_and_initial_plan_report_the_actual_word_annotations(): void
+    {
+        $book = $this->book();
+        $workflow = app(EditorialWorkflow::class);
+        $this->assertSame(trans('editor.chat_opening', [], 'en'), $workflow->opening($book));
+        $format = ['word_marks' => [['id' => '1'], ['id' => '2'], ['id' => '2']],
+            'revisions' => ['last' => 1, 'examples' => [['before' => 'Earlier', 'after' => 'Original']]],
+            'runs' => [], 'paragraphs' => [['start' => 0, 'end' => 20]]];
+        $book->update(['original_formatting' => $format, 'editorial_stage' => 'awaiting_consent']);
+        $this->assertStringContainsString('2 tracked changes', $workflow->opening($book));
+        $this->assertStringNotContainsString('yellow', $workflow->opening($book));
+        $format['runs'] = [['start' => 0, 'end' => 3, 'attributes' => ['background' => '#ffff00']],
+            ['start' => 3, 'end' => 8, 'attributes' => ['background' => '#ffff00']]];
+        $book->update(['original_formatting' => array_merge($format, ['word_marks' => [], 'revisions' => []])]);
+        $this->assertStringContainsString('one yellow highlight', $workflow->opening($book));
+        $this->assertStringNotContainsString('tracked change', $workflow->opening($book));
+        $book->update(['original_formatting' => $format]);
+        $book->editorialMessages()->create(['role' => 'assistant', 'kind' => 'opening', 'content' => 'Old opening']);
+        $this->get("/books/{$book->id}")->assertOk();
+        $this->get("/books/{$book->id}")->assertOk();
+        $opening = $book->editorialMessages()->sole()->content;
+        $this->assertStringContainsString('2 tracked changes', $opening);
+        $this->assertStringContainsString('one yellow highlight', $opening);
+        $this->postJson("/books/{$book->id}/chat", ['content' => ''])->assertOk();
+        $this->answer(['action' => 'plan'], function ($args) {
+            $payload = json_decode($args[3], true);
+            $this->assertSame(['edits' => 2, 'yellow' => 1], $payload['word_mark_counts']);
+            $this->assertSame('Earlier', $payload['word_history']['examples'][0]['before']);
+            $this->assertSame('Original', $payload['yellow_examples'][0]['preview']);
+            $this->assertStringContainsString('tell the user', $args[2]);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame('ready', $book->fresh()->editorial_stage);
+    }
+
+    public function test_resume_button_preserves_the_run_and_skips_completed_blocks(): void
+    {
+        $book = $this->book();
+        $text = str_repeat('First ', 100)."\n\nSecond.";
+        $book->update(['chunk_size' => 100, 'text' => $text, 'original_text' => $text]);
+        app(EditorialWorkflow::class)->start($book, 'original');
+        $run = $book->fresh()->activeRun;
+        $run->chunks()->first()->update(['status' => 'completed']);
+        $run->update(['completed_chunks' => 1, 'status' => 'running']);
+        $token = app(BrowserQueue::class)->claim($book->user_id);
+        $base = "/books/{$book->id}";
+        $this->postJson("$base/cancel")->assertOk();
+        $this->get($base)->assertOk()->assertSee('resume-work');
+        $this->getJson("$base/state?all=1")->assertJsonPath('can_resume', true);
+        $this->postJson("$base/resume", ['run_id' => $run->id + 1])->assertStatus(409);
+        $this->postJson("$base/resume", ['run_id' => $run->id])->assertOk();
+        $this->assertNull(app(BrowserQueue::class)->commit($book->user_id, $token, fn () => true));
+        $this->assertSame($run->id, $book->fresh()->active_run_id);
+        $this->assertSame(1, $run->fresh()->completed_chunks);
+        $this->getJson("$base/state?all=1")->assertJsonPath('can_resume', false)->assertJsonPath('run.status', 'queued');
+        $this->answer(['edited_text' => 'Second.', 'comment' => 'Done.'], function ($args) {
+            $this->assertSame('Second.', explode("\n", $args[3], 2)[1]);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame('completed', $run->fresh()->status);
+        $this->postJson("$base/resume", ['run_id' => $run->id])->assertStatus(409);
+    }
+
+    public function test_paragraph_button_sets_next_pass_and_previous_context_is_bounded(): void
+    {
+        $book = $this->book();
+        $opening = 'Omitted '.str_repeat('önce ', 250)."\n\n";
+        $text = $opening.'Last paragraph.';
+        $book->update(['text' => $text, 'original_text' => $text, 'editorial_stage' => 'ready',
+            'original_formatting' => ['paragraphs' => [['start' => 0], ['start' => mb_strlen($opening)]], 'runs' => []]]);
+        $this->assertSame(1000, $book->chunk_size);
+        $url = "/books/{$book->id}/start-paragraph";
+        $this->patchJson($url, ['paragraph' => 3])->assertStatus(422);
+        $this->patchJson($url, ['paragraph' => 2])->assertOk();
+        $this->assertNull($book->fresh()->active_run_id);
+        $this->send($book, 'Start', ['action' => 'start']);
+        $run = $book->fresh()->activeRun;
+        $this->assertSame(1, $run->completed_chunks);
+        $this->assertArrayNotHasKey('start_pending', $book->fresh()->original_formatting);
+        $this->patchJson($url, ['paragraph' => 1])->assertStatus(409);
+        $this->answer(['edited_text' => 'Edited ending.', 'comment' => 'Reviewed.'], function ($args) {
+            [$metadata, $text] = explode("\n", $args[3], 2);
+            $this->assertSame(trim(str_repeat('önce ', 250)), json_decode($metadata, true)['previous_context']);
+            $this->assertSame('Last paragraph.', $text);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame($opening.'Edited ending.', app(TextEditor::class)->rendered($book->fresh(), true));
+        $this->patchJson($url, ['paragraph' => 1])->assertOk();
+        $this->send($book, 'Resume', ['action' => 'resume']);
+        $next = $book->fresh()->activeRun;
+        $this->assertNotSame($run->id, $next->id);
+        $this->assertSame(0, $next->completed_chunks);
+        $this->assertSame($opening.'Edited ending.', $next->chunks[0]->input_text);
+    }
+
+    public function test_word_continuation_skips_prefix_and_automatically_includes_examples_and_highlights(): void
     {
         $book = $this->book();
         $text = "Önce.\n\nYeni metin.";
@@ -22,20 +117,22 @@ class EditorialConversationTest extends TestCase
             'original_formatting' => ['paragraphs' => [['start' => 0, 'end' => 5], ['start' => 7, 'end' => 18]],
                 'runs' => [['start' => 7, 'end' => 11, 'attributes' => ['background' => '#ffff00']]],
                 'revisions' => ['last' => 1, 'examples' => [['before' => 'Evvel.', 'after' => 'Önce.']]]]]);
-        $this->get("/books/{$book->id}")->assertOk()->assertSee('word-start');
+        $this->get("/books/{$book->id}")->assertOk()->assertSee('reading-dialog')
+            ->assertDontSee('word-start')->assertDontSee('word-yellow')->assertDontSee('word-examples');
         $this->getJson("/books/{$book->id}/state?all=1")->assertOk();
         $this->postJson("/books/{$book->id}/chat", ['content' => 'Plan', 'start_paragraph' => 2])->assertOk();
         $this->answer([], function ($args) {
             $payload = json_decode($args[3], true);
-            $this->assertSame([], $payload['word_history']['examples']);
-            $this->assertSame([], $payload['yellow_examples']);
+            $this->assertSame(2, $payload['word_history']['first_editable_paragraph']);
+            $this->assertSame('Evvel.', $payload['word_history']['examples'][0]['before']);
+            $this->assertSame('Yeni', $payload['yellow_examples'][0]['preview']);
         });
         app(BrowserQueue::class)->step($book->user_id);
-        $this->postJson("/books/{$book->id}/chat", ['content' => 'Start', 'start_paragraph' => 2, 'use_examples' => true, 'share_yellow' => true])->assertOk();
+        $this->postJson("/books/{$book->id}/chat", ['content' => 'Start'])->assertOk();
         $this->answer(['action' => 'start', 'prompt' => 'Review yellow words.'], function ($args) {
             $payload = json_decode($args[3], true);
             $this->assertSame('Evvel.', $payload['word_history']['examples'][0]['before']);
-            $this->assertSame('Yeni', $payload['yellow_in_excerpt'][0]['preview']);
+            $this->assertSame('', $payload['excerpt']);
             $this->assertSame('Yeni', $payload['yellow_examples'][0]['preview']);
         });
         app(BrowserQueue::class)->step($book->user_id);
@@ -47,10 +144,107 @@ class EditorialConversationTest extends TestCase
         $this->answer(['edited_text' => 'Yeni metin.', 'comment' => 'Reviewed.'], function ($args) {
             $this->assertStringContainsString('yellow_highlights', $args[3]);
             $this->assertStringContainsString('Yeni metin.', $args[3]);
-            $this->assertStringNotContainsString('Önce', $args[3]);
+            [$metadata, $editable] = explode("\n", $args[3], 2);
+            $this->assertSame('Önce.', json_decode($metadata, true)['previous_context']);
+            $this->assertStringNotContainsString('Önce', $editable);
         });
         app(BrowserQueue::class)->step($book->user_id);
         $this->assertSame($text, app(TextEditor::class)->rendered($book->fresh(), true));
+    }
+
+    public function test_followup_pass_only_sends_requested_chapter_with_prior_edits_and_keeps_surrounding_text(): void
+    {
+        $book = $this->book();
+        $original = "Chapter 1\n\nEarly.\n\nChapter 2\n\nRed house.\n\nChapter 3\n\nEnd.";
+        $current = str_replace(['Early','Red','End'], ['Earlier','Blue','Ending'], $original);
+        $book->update(['text' => $current, 'original_text' => $original, 'editorial_stage' => 'completed']);
+        $this->getJson("/books/{$book->id}/state?all=1")->assertOk();
+        $book->refresh()->activeRun->update(['status' => 'completed', 'completed_chunks' => 1]);
+        $this->postJson("/books/{$book->id}/chat", ['content' => 'Only in chapter 2, undo the color change'])->assertOk();
+        $this->answer(['action' => 'pass', 'prompt' => 'Restore the old color.',
+            'target' => ['kind' => 'chapter', 'value' => 2, 'extent' => 'only']], function ($args) {
+            $input = json_decode($args[3], true);
+            $this->assertSame('', $input['excerpt']);
+            $this->assertCount(3, $input['block_map']['headings']);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $run = $book->fresh()->activeRun;
+        $this->assertSame(['completed','pending','completed'], $run->chunks->pluck('status')->all());
+        $this->answer(['edited_text' => "Chapter 2\n\nRed house.", 'comment' => 'Restored.'], function ($args) {
+            [$info, $text] = explode("\n", $args[3], 2);
+            $this->assertSame("Chapter 2\n\nBlue house.\n\n", $text);
+            $edit = json_decode($info, true)['prior_edits'][0];
+            $this->assertSame('Red', $edit['before']);
+            $this->assertSame('Blue', $edit['after']);
+            $this->assertStringNotContainsString('Ending.', $args[3]);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame('completed', $run->fresh()->status);
+        $this->assertSame(str_replace('Blue', 'Red', $current), app(TextEditor::class)->rendered($book->fresh(), true));
+    }
+
+    public function test_ambiguous_missing_or_substituted_locations_do_not_start_an_edit(): void
+    {
+        $book = $this->book();
+        $text = "1\n\nWords.\n\n1\n\nMore.";
+        $book->update(['text' => $text, 'original_text' => $text, 'editorial_stage' => 'completed']);
+        foreach ([['chapter',1], ['chapter',9], ['block',1]] as [$kind,$value]) {
+            $this->send($book, 'Start from chapter '.$value, ['action' => 'pass', 'prompt' => 'Replace.',
+                'target' => ['kind' => $kind, 'value' => $value, 'extent' => 'from']]);
+            $this->assertSame(__('editor.location_missing', [], 'en'), $book->editorialMessages()->latest('id')->first()->content);
+            $this->assertNull($book->fresh()->active_run_id);
+            $this->assertSame('Preserve voice.', $book->fresh()->prompt);
+        }
+    }
+
+    public function test_question_reads_one_passage_and_followup_can_target_it(): void
+    {
+        $book = $this->book();
+        $book->update(['original_text' => "First.\n\nOld wording.\n\nLast.", 'text' => "First.\n\nNew wording.\n\nLast.", 'editorial_stage' => 'completed']);
+        $this->getJson("/books/{$book->id}/state?all=1")->assertOk();
+        $id = $book->refresh()->active_run_id;
+        $this->postJson("/books/{$book->id}/chat", ['content' => 'Why did you write New wording?'])->assertOk();
+        $this->mock(OpenRouter::class, function ($mock) {
+            $mock->shouldReceive('model')->andReturn([]);
+            $mock->shouldReceive('editingBudget')->andReturn(['max_tokens' => 9000, 'reasoning' => []]);
+            $mock->shouldReceive('complete')->once()->andReturn(['text' => json_encode([
+                'action' => 'inspect', 'target' => ['kind' => 'quote', 'value' => 'New wording', 'extent' => 'only'],
+                'message' => 'Checking', 'title' => 'Book', 'language' => 'en', 'genre' => 'fiction', 'suggestions' => []])]);
+            $mock->shouldReceive('complete')->once()->andReturnUsing(function (...$args) {
+                $payload = json_decode($args[3], true);
+                $this->assertSame("New wording.\n\n", $payload['passage']);
+                $this->assertSame('Old', $payload['prior_edits'][0]['before']);
+                return ['text' => 'I changed Old to New.'];
+            });
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame($id, $book->fresh()->active_run_id);
+        $this->assertSame('I changed Old to New.', $book->editorialMessages()->latest('id')->first()->content);
+        $this->send($book, 'Undo just that.', ['action' => 'pass','prompt' => 'Restore Old.',
+            'target' => ['kind' => 'previous', 'extent' => 'only']]);
+        $this->assertSame("New wording.\n\n", $book->fresh()->activeRun->chunks()->where('status', 'pending')->sole()->input_text);
+    }
+
+    public function test_from_chapter_continues_to_end_and_changes_only_skips_untouched_blocks(): void
+    {
+        $book = $this->book();
+        $blocks = ["1. Bölüm\n\nBaşlangıç.\n\n", "2. Bölüm\n\nİkinci.\n\n", "3. Bölüm\n\nSon."];
+        $book->update(['original_text' => implode('', $blocks), 'text' => implode('', $blocks), 'editorial_stage' => 'completed']);
+        $run = $book->runs()->create(['status' => 'completed', 'prompt' => 'Old prompt', 'language' => 'tr',
+            'model' => 'test/model', 'chunk_size' => 1000, 'total_chunks' => 3, 'completed_chunks' => 3]);
+        foreach ($blocks as $position => $source) {
+            $edited = str_replace('İkinci.', 'İkinci kısım.', $source);
+            $run->chunks()->create(['position' => $position, 'status' => 'completed', 'source' => $source,
+                'input_text' => $source, 'segments' => app(TextEditor::class)->diff($source, $edited)]);
+        }
+        $book->update(['active_run_id' => $run->id]);
+        $map = new \App\Services\ManuscriptMap($book->fresh());
+        $target = ['kind' => 'chapter','value' => 2,'extent' => 'from'];
+        $pieces = app(\App\Services\EditorialPassage::class)->partition($book->fresh(), $map->resolve($target));
+        $this->assertSame([false, true, true], array_column($pieces, 'edit'));
+        $this->send($book, '2. bölümden itibaren sadece yapılan değişikliklere bak.', [
+            'action' => 'pass', 'prompt' => 'Review the previous edits only.', 'target' => $target + ['changes_only' => true]]);
+        $this->assertSame(['completed', 'pending', 'completed'], $book->fresh()->activeRun->chunks->pluck('status')->all());
     }
 
     private function book(): Book

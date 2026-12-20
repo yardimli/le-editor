@@ -37,6 +37,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/books/{book}/metadata/retry', [BookController::class, 'retryMetadata']);
     Route::get('/books/{book}/state', [BookController::class, 'state'])->name('books.state');
     Route::patch('/books/{book}/details', [BookController::class, 'details'])->name('books.details');
+    Route::patch('/books/{book}/start-paragraph', [BookController::class, 'startParagraph']);
     Route::get('/books/{book}/original', [BookController::class, 'originalDownload'])->name('books.original');
     Route::patch('/books/{book}', [BookController::class, 'update'])->name('books.update');
     Route::post('/books/{book}/chunks/{chunk}/review', [BookController::class, 'reviewChunk'])->middleware('throttle:10,1');
@@ -45,6 +46,7 @@ Route::middleware('auth')->group(function () {
     Route::put('/books/{book}/text', [BookController::class, 'save'])->name('books.text');
     Route::post('/books/{book}/run', [BookController::class, 'run'])->middleware('throttle:10,1')->name('books.run');
     Route::post('/books/{book}/cancel', [BookController::class, 'cancel'])->name('books.cancel');
+    Route::post('/books/{book}/resume', [BookController::class, 'resume'])->name('books.resume');
     Route::post('/books/{book}/retry', [BookController::class, 'retry'])->name('books.retry');
     Route::post('/books/{book}/learning/retry', [BookController::class, 'retryLearning'])->name('books.learning');
     Route::patch('/books/{book}/chunks/{chunk}', [BookController::class, 'decision'])->name('books.decision');

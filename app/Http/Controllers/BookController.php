@@ -53,23 +53,38 @@ class BookController extends Controller
         });
     }
 
+    public function startParagraph(Request $request, Book $book)
+    {
+        $this->owner($book);
+        $data = $request->validate(['paragraph' => 'required|integer|min:1']);
+        return DB::transaction(function () use ($book, $data) {
+            $locked = Book::lockForUpdate()->findOrFail($book->id);
+            $this->idle($locked);
+            abort_if($locked->editorialMessages()->where('status', 'pending')->exists(), 409, __('editor.chat_pending'));
+            $format = $locked->original_formatting;
+            $number = (int) $data['paragraph'];
+            abort_unless(isset($format['paragraphs'][$number - 1]), 422);
+            $format['start_paragraph'] = $number;
+            $format['start_pending'] = true;
+            unset($format['pending_target']);
+            $locked->update(['original_formatting' => $format]);
+            return response()->json(['paragraph' => $number]);
+        });
+    }
+
     public function chat(Request $request, Book $book)
     {
         $this->owner($book);
         $data = $request->validate(['content' => 'present|nullable|string|max:4000', 'suggestion_id' => 'nullable|integer', 'selection_version' => 'required_with:suggestion_id|integer',
-            'start_paragraph' => 'sometimes|integer|min:1', 'use_examples' => 'sometimes|boolean', 'share_yellow' => 'sometimes|boolean']);
+            'start_paragraph' => 'sometimes|integer|min:1']);
         DB::transaction(function () use ($book, $data) {
             $user = \App\Models\User::lockForUpdate()->findOrFail($book->user_id);
             $locked = Book::lockForUpdate()->findOrFail($book->id);
             abort_if($locked->editorialMessages()->where('status', 'pending')->exists(), 409, __('editor.chat_pending'));
             $format = $locked->original_formatting;
-            if ($format && isset($data['share_yellow'])) {
-                $format['share_yellow'] = (bool) $data['share_yellow'];
-            }
-            if (!empty($format['revisions']['last']) && !$locked->activeRun?->completed_chunks && isset($data['start_paragraph'])) {
+            if (!$locked->activeRun?->completed_chunks && isset($data['start_paragraph'])) {
                 abort_unless(isset($format['paragraphs'][$data['start_paragraph'] - 1]), 422);
-                $format['revisions']['start'] = (int) $data['start_paragraph'];
-                $format['revisions']['use_examples'] = (bool) ($data['use_examples'] ?? false);
+                $format['start_paragraph'] = (int) $data['start_paragraph'];
             }
             if ($format !== $locked->original_formatting) $locked->update(['original_formatting' => $format]);
             $selection = [];
@@ -151,20 +166,32 @@ class BookController extends Controller
     {
         $this->owner($book);
         $format = $book->original_formatting;
-        if (!isset($format['revisions']) && $book->original_path && Storage::exists($book->original_path)) {
+        if (!isset($format['word_marks']) && $book->original_path && Storage::exists($book->original_path)) {
             try {
                 $source = app(Docx::class)->import(Storage::path($book->original_path));
                 if ($source['text'] === $book->original_text) {
+                    $first = $format['start_paragraph'] ?? $format['revisions']['start'] ?? null;
                     $format = $source['formatting'];
+                    if ($first) $format['start_paragraph'] = $first;
                     $book->update(['original_formatting' => $format]);
                 }
             } catch (\RuntimeException $e) {
                 report($e);
             }
         }
+        if ($book->editorial_stage === 'awaiting_consent') {
+            $opening = $book->editorialMessages()->where('kind', 'opening')->first();
+            $content = app(\App\Services\EditorialWorkflow::class)->opening($book);
+            if ($opening && $opening->content !== $content) $opening->update(['content' => $content]);
+            elseif (!$opening && !$book->editorialMessages()->exists()) {
+                app(\App\Services\EditorialWorkflow::class)->say($book, 'chat_opening', 'opening');
+            }
+        }
         return view('books.show', [
-            'history' => $format['revisions'] ?? [],
-            'yellowCount' => count(app(\App\Services\SourceFormatting::class)->yellowRanges($format['runs'] ?? [])),
+            'starts' => array_column($format['paragraphs'] ?? [], 'start'),
+            'lastTracked' => $format['revisions']['last'] ?? null,
+            'chosenStart' => $format['start_paragraph'] ?? $format['revisions']['start'] ?? null,
+            'pendingStart' => $format['start_pending'] ?? false,
             'book' => $book,
             'presets' => PromptTemplate::whereNull('user_id')->orWhere('user_id', auth()->id())->get()->sortBy(fn ($preset) => str_starts_with($preset->slug ?? '', 'editorial-') ? 0 : 1),
             'runs' => $book->runs()->latest()->get(),
@@ -255,13 +282,15 @@ class BookController extends Controller
             'metadata_status' => $book->metadata_status,
             'author' => $book->author,
             'editorial_stage' => $book->editorial_stage,
+            'pending_start' => !empty($book->original_formatting['start_pending']) ? $book->original_formatting['start_paragraph'] : null,
             'chat' => $book->editorialMessages()->orderBy('id')->get(['id', 'role', 'content', 'suggestions', 'selected', 'submitted_at', 'selection_version', 'kind', 'status']),
             'learning_hint' => $book->learn && !$book->learning_hint_dismissed && $waiting > 50,
             'learning_awaiting' => $waiting, 'learning_requested' => (bool) $book->learning_requested,
             'learning_failed' => Feedback::where('book_id', $book->id)->where('status', 'failed')->count(),
             'learning_pending' => Feedback::where('book_id', $book->id)->where('status', 'pending')->count(),
         ];
-        $progress = ['run' => $run?->only(['id', 'status', 'completed_chunks', 'total_chunks', 'chunk_size', 'model', 'error']), 'chunk_count' => $count];
+        $progress = ['run' => $run?->only(['id', 'status', 'completed_chunks', 'total_chunks', 'chunk_size', 'model', 'error']), 'chunk_count' => $count,
+            'can_resume' => $book->canResumeEditing() && !$metadata['chat']->contains('status', 'pending')];
         $bookToken = hash('sha256', json_encode($metadata));
         $runToken = hash('sha256', json_encode($progress));
         $response = ['queue' => app(BrowserQueue::class)->state(auth()->id()),
@@ -466,12 +495,31 @@ class BookController extends Controller
             $user = \App\Models\User::lockForUpdate()->findOrFail($book->user_id);
             $locked = Book::lockForUpdate()->findOrFail($book->id);
             $user->forceFill(['llm_lease' => null, 'llm_lease_until' => null])->save();
-            $locked->activeRun?->update(['status' => 'cancelled']);
+            if ($locked->activeRun?->isActive()) $locked->activeRun->update(['status' => 'cancelled']);
             $locked->editorialMessages()->where('status', 'pending')->update(['status' => 'failed']);
-            if ($locked->editorial_stage !== 'awaiting_followup') $locked->update(['editorial_stage' => 'paused']);
-            app(\App\Services\EditorialWorkflow::class)->say($locked, 'chat_paused');
+            if ($locked->editorial_stage === 'editing') $locked->update(['editorial_stage' => 'paused']);
+            if ($locked->canResumeEditing()) app(\App\Services\EditorialWorkflow::class)->say($locked, 'chat_paused');
         });
         return response()->json(['ok' => true]);
+    }
+
+    public function resume(Request $request, Book $book)
+    {
+        $this->owner($book);
+        $data = $request->validate(['run_id' => 'required|integer']);
+        return DB::transaction(function () use ($book, $data) {
+            $user = \App\Models\User::lockForUpdate()->findOrFail($book->user_id);
+            $locked = Book::lockForUpdate()->findOrFail($book->id);
+            $run = $locked->activeRun()->lockForUpdate()->first();
+            $locked->setRelation('activeRun', $run);
+            abort_unless($locked->canResumeEditing() && $run->id === (int) $data['run_id'], 409, __('editor.conflict'));
+            abort_if($locked->editorialMessages()->where('status', 'pending')->exists(), 409, __('editor.chat_pending'));
+            $user->forceFill(['llm_paused' => false])->save();
+            $run->update(['status' => 'queued', 'error' => null, 'prompt' => $locked->prompt ?: $run->prompt]);
+            $locked->update(['editorial_stage' => 'editing']);
+            app(\App\Services\EditorialWorkflow::class)->say($locked, 'chat_resumed');
+            return response()->json(['ok' => true]);
+        });
     }
 
     public function retry(Book $book)

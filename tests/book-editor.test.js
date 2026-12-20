@@ -18,13 +18,13 @@ class Element {
     requestSubmit() { this.submitted = (this.submitted || 0) + 1; }
 }
 function descendants(node) { return node.children.flatMap(child => [child, ...descendants(child)]); }
-function harness() {
+function harness(wordMarks = []) {
     const root = new Element(), calls = [];
     const $ = selector => root.querySelector(selector);
     const boxes = () => descendants($('#chat-messages')).filter(el => el.tag === 'input');
     const state = {tokens: {}, title: 'Book', editorial_stage: 'awaiting_consent', chat: [], chunks: [{id: 1, revision: 1, position: 0, status: 'completed', segments: [{type:'replace', before:'Old', after:'New', status:'pending'}]}]};
     const context = vm.createContext({URLSearchParams, Event, document:{createElement: tag => new Element(tag)},
-        window:{leBook:{id:1}, addEventListener(){}, dispatchEvent(){}}, appendFormatted:(el,text)=>el.textContent=text, sliceRanges:()=>[], sliceStyles:()=>[]});
+        window:{leBook:{id:1,wordMarks}, addEventListener(){}, dispatchEvent(){}}, appendFormatted:(el,text)=>el.textContent=text, sliceRanges:()=>[], sliceStyles:()=>[]});
     const source = readFileSync(new URL('../resources/js/book-editor.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace('export function startBookEditor', 'function startBookEditor');
     vm.runInContext(source, context);
     const editor = context.startBookEditor({$, $$: () => boxes(), t: key => key, request: async (url, method, data) => {
@@ -49,6 +49,42 @@ test('manuscript displays tracked changes without editing or decision controls',
     const nodes = descendants(h.$('#book-blocks'));
     assert.ok(nodes.some(n => n.tag === 'del')); assert.ok(nodes.some(n => n.tag === 'ins'));
     assert.equal(nodes.some(n => ['button','textarea','input'].includes(n.tag)), false);
+});
+
+test('imported revisions use source offsets, including across blocks and editor replacements', async () => {
+    const h = harness([
+        {id:'1', type:'insert', start:1, end:4, author:'Author'},
+        {id:'2', type:'delete', start:2, end:2, text:'old', author:'Author'},
+        {id:'3', type:'format', start:4, end:4, text:'¶', author:'Author'},
+    ]);
+    h.state.chunks = [
+        {id:1,position:0,revision:1,segments:[{type:'equal',before:'🙂İ',after:'🙂İ'}]},
+        {id:2,position:1,revision:1,segments:[{type:'replace',before:'şi',after:'new',status:'pending'}]},
+    ];
+    await h.editor.poll();
+    await h.editor.poll();
+    const nodes = descendants(h.$('#book-blocks'));
+    const imported = nodes.filter(n => n.className?.includes('word-revision'));
+    assert.deepEqual(imported.map(n => [n.tag,n.textContent]), [['ins','İ'],['del','old'],['ins','şi'],['span','¶']]);
+    assert.ok(imported.every(n => n.title.includes('Author')));
+    assert.ok(nodes.some(n => n.tag === 'ins' && n.textContent === 'new'));
+    assert.ok(nodes.some(n => n.tag === 'strong' && n.textContent.includes('word_changes: 3')));
+});
+
+test('the editor swaps Pause for Resume and resumes the displayed run', async () => {
+    const h = harness();
+    h.state.run = {id:73, status:'running', completed_chunks:1, total_chunks:3};
+    await h.editor.poll();
+    assert.equal(h.$('#pause-work').classList.contains('hidden'),false);
+    assert.equal(h.$('#resume-work').classList.contains('hidden'),true);
+    h.state.run.status = 'cancelled';
+    h.state.can_resume = true;
+    await h.editor.poll();
+    assert.equal(h.$('#pause-work').classList.contains('hidden'),true);
+    const resume = h.$('#resume-work');
+    assert.equal(resume.classList.contains('hidden'),false);
+    await resume.listeners.click({currentTarget:resume});
+    assert.equal(h.calls.find(c => c.url.endsWith('/resume')).data.run_id,73);
 });
 
 test('Enter sends, Shift+Enter and IME composition do not submit', async () => {

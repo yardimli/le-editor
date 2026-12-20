@@ -27,13 +27,25 @@ class Docx
             $paragraphs = []; $formatting = ['paragraphs' => [], 'runs' => []]; $offset = 0;
             $styles = new OoxmlFormatting($zip);
             $imported = [];
+            $formatting['word_marks'] = [];
             foreach ($xp->query('//w:body//w:p[not(ancestor::w:del)]') as $paragraphIndex => $paragraph) {
                 $text = ''; $paragraphStyle = $styles->paragraph($paragraph, $xp);
                 $start = $offset; $skippedHidden = false;
-                foreach ($xp->query('.//*[self::w:t or self::w:br or self::w:tab][not(ancestor::w:del)]', $paragraph) as $node) {
+                $marks = [];
+                foreach ($xp->query('.//w:t | .//w:delText | .//w:br | .//w:tab', $paragraph) as $node) {
                     $runStyle = $styles->run($node, $xp, $paragraphStyle);
                     if (!$includeHidden && ($runStyle['attributes']['hidden'] ?? false)) { $skippedHidden = true; continue; }
                     $part = match ($node->localName) { 'br' => "\n", 'tab' => "\t", default => $node->textContent };
+                    $deleted = $xp->query('ancestor::w:del[1]', $node)->item(0);
+                    if ($deleted) {
+                        WordRevisions::mark($marks, $deleted, 'delete', $offset, $offset, $part);
+                        continue;
+                    }
+                    if ($node->localName === 'delText') continue;
+                    $inserted = $xp->query('ancestor::w:ins[1]', $node)->item(0);
+                    $changed = $xp->query('ancestor::w:r[1]/w:rPr/w:rPrChange', $node)->item(0);
+                    if ($inserted) WordRevisions::mark($marks, $inserted, 'insert', $offset, $offset + mb_strlen($part));
+                    if ($changed) WordRevisions::mark($marks, $changed, 'format', $offset, $offset + mb_strlen($part));
                     $span = array_merge($runStyle, ['start' => $offset, 'end' => $offset + mb_strlen($part)]);
                     $last = array_key_last($formatting['runs']);
                     if ($part !== '') {
@@ -48,6 +60,11 @@ class Docx
                 // Hidden-only paragraphs must not leave empty blocks or shift formatting offsets.
                 if (!$includeHidden && $text === '' && ($skippedHidden || ($paragraphStyle['attributes']['hidden'] ?? false))) continue;
                 $imported[] = $paragraph;
+                foreach ($xp->query('./w:pPr/w:rPr/w:ins | ./w:pPr/w:rPr/w:del | ./w:pPr/w:pPrChange | ./w:pPr/w:rPr/w:rPrChange', $paragraph) as $change) {
+                    $type = match ($change->localName) { 'ins' => 'insert', 'del' => 'delete', default => 'format' };
+                    WordRevisions::mark($marks, $change, $type, $offset, $offset, '¶');
+                }
+                foreach ($marks as $mark) $formatting['word_marks'][] = $mark;
                 $formatting['paragraphs'][] = array_merge($paragraphStyle, ['start' => $start, 'end' => $offset, 'index' => $paragraphIndex]);
                 $offset += 2;
                 $paragraphs[] = $text;

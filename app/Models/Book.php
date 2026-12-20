@@ -14,6 +14,17 @@ class Book extends Model
     protected $casts = ['editorial_plan' => 'array', 'original_formatting' => 'array', 'italics' => 'array', 'italicize' => 'boolean', 'learn' => 'boolean', 'learning_requested' => 'boolean', 'learning_hint_dismissed' => 'boolean'];
     protected $hidden = ['original_text', 'original_path'];
 
+    public function canResumeEditing(): bool
+    {
+        $run = $this->activeRun;
+        return $run && $run->status === 'cancelled'
+            && in_array($this->editorial_stage, ['paused', 'editing'], true)
+            && $run->completed_chunks < $run->total_chunks
+            && trim($run->prompt ?? '') !== ''
+            && empty($this->original_formatting['start_pending'])
+            && empty($this->original_formatting['pending_target']);
+    }
+
     public function user() { return $this->belongsTo(User::class); }
     public function runs() { return $this->hasMany(EditingRun::class); }
     public function activeRun() { return $this->belongsTo(EditingRun::class, 'active_run_id'); }

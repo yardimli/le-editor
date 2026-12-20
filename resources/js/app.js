@@ -13,7 +13,11 @@ const t = key => window.leStrings?.[key] || key;
 const csrf = $('meta[name="csrf-token"]').content;
 const scrollToTop = $('#scroll-to-top');
 if (scrollToTop) {
-    const updateScrollButton = () => { scrollToTop.hidden = window.scrollY < 300; };
+    const manuscript = $('.document-column');
+    const updateScrollButton = () => {
+        scrollToTop.hidden = window.scrollY < 300 || (manuscript && manuscript.getBoundingClientRect().top > window.innerHeight - 110);
+    };
+    window.addEventListener('resize', updateScrollButton);
     window.addEventListener('scroll', updateScrollButton, { passive: true });
     window.addEventListener('pageshow', updateScrollButton);
     scrollToTop.addEventListener('click', () => {

@@ -32,6 +32,10 @@ class DocxFormattingTest extends TestCase
             $import = $docx->import($path);
             $format = $import['formatting'];
             $this->assertSame(1, $format['revisions']['last']);
+            $this->assertSame([
+                ['id' => '0', 'type' => 'delete', 'start' => 0, 'end' => 0, 'text' => 'old', 'author' => 'Human'],
+                ['id' => '1', 'type' => 'insert', 'start' => 0, 'end' => 4, 'text' => '', 'author' => 'Human'],
+            ], $format['word_marks']);
             $this->assertSame('old söz & more', $format['revisions']['examples'][0]['before']);
             $this->assertSame('yeni söz & more', $format['revisions']['examples'][0]['after']);
             $this->assertSame([[0, 8]], app(SourceFormatting::class)->yellowRanges($format['runs']));

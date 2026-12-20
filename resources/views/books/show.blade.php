@@ -1,7 +1,11 @@
 @extends('layouts.editor')
 @section('work-controls')
 <div class="work-footer-status"><span id="work-label" role="status">{{ __('editor.no_run') }}</span><progress id="work-progress" max="100" value="0" aria-label="{{ __('editor.editorial_progress') }}"></progress><span id="work-error" class="hint" role="alert"></span></div>
-<div class="flex gap-2 shrink-0"><a class="button-secondary" data-docx-download href="{{ route('books.export', $book) }}">{{ __('editor.export') }}</a><button type="button" id="pause-work" class="button-secondary hidden">{{ __('editor.pause') }}</button></div>
+<div class="flex gap-2 shrink-0">
+    <a class="button-secondary" data-docx-download href="{{ route('books.export', $book) }}">{{ __('editor.export') }}</a>
+    <button type="button" id="pause-work" class="button-secondary hidden">{{ __('editor.pause') }}</button>
+    <button type="button" id="resume-work" class="button-secondary hidden">{{ __('editor.resume') }}</button>
+</div>
 @endsection
 @section('content')
 <div id="book-editor" class="document-workspace">
@@ -9,36 +13,15 @@
         <div class="page-heading editor-heading"><h1 id="book-title">{{ $book->title }}</h1></div>
         <div id="editor-message" class="notice hidden" role="alert"></div>
         <div id="book-blocks" class="space-y-8"></div>
+        <button id="paragraph-start" type="button" hidden title="{{ __('editor.start_here') }}" aria-label="{{ __('editor.start_here') }}">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 22V3m0 1c6-5 8 4 15 0v10c-7 4-9-5-15 0"/></svg>
+            <span>{{ __('editor.start_here') }}</span>
+        </button>
     </div>
     <aside id="setup-panel" class="editorial-chat" aria-labelledby="setup-title">
         <div class="chat-heading"><h2 id="setup-title">{{ __('editor.editorial_chat') }}</h2></div>
         <div id="chat-messages" role="log" aria-live="polite" aria-label="{{ __('editor.editorial_chat') }}"></div>
         <form id="chat-form" class="chat-composer">
-            @if($yellowCount)
-                <label class="block text-sm mb-2">
-                    <input id="word-yellow" type="checkbox" @checked($book->original_formatting['share_yellow'] ?? false)>
-                    {{ __('editor.word_yellow', ['count' => min(32, $yellowCount)]) }}
-                </label>
-            @endif
-            @if($history && !$book->activeRun?->completed_chunks)
-                @php
-                    $paragraphs = $book->original_formatting['paragraphs'];
-                    $next = $paragraphs[$history['last']] ?? null;
-                @endphp
-                <fieldset id="word-history" class="mb-3 text-sm">
-                    <legend>{{ __('editor.word_last', ['number' => $history['last']]) }}</legend>
-                    @if($next)
-                        <p class="hint">{{ $history['last'] + 1 }} · {{ mb_substr($book->original_text, $next['start'], min(80, $next['end'] - $next['start'])) }}</p>
-                    @endif
-                    <label>{{ __('editor.word_start') }}
-                        <input id="word-start" type="number" required min="1" max="{{ count($paragraphs) }}" style="width:6rem"
-                            value="{{ $history['start'] ?? ($next ? $history['last'] + 1 : '') }}">
-                    </label>
-                    <label class="block mt-2"><input id="word-examples" type="checkbox" @checked($history['use_examples'] ?? false)>
-                        {{ __('editor.word_examples', ['count' => count($history['examples'])]) }}
-                    </label>
-                </fieldset>
-            @endif
             <label class="sr-only" for="chat-input">{{ __('editor.chat_request') }}</label>
             <textarea id="chat-input" rows="3" maxlength="4000" placeholder="{{ __('editor.chat_placeholder') }}"></textarea>
             <div class="chat-composer-actions"><span class="hint">{{ __('editor.chat_keyboard') }}</span><button class="button" id="chat-send">{{ __('editor.send') }}</button></div>
@@ -46,10 +29,21 @@
         </form>
     </aside>
 </div>
+<dialog id="reading-dialog" class="editor-dialog" aria-labelledby="reading-title" aria-describedby="reading-detail">
+    <h2 id="reading-title"></h2>
+    <p id="reading-detail" class="mt-2 text-sm"></p>
+    <blockquote id="reading-preview" class="mt-4 border-l-2 pl-3 italic"></blockquote>
+    <form method="dialog" class="dialog-actions">
+        <button type="submit" value="beginning" class="button-secondary">{{ __('editor.read_beginning') }}</button>
+        <button type="submit" value="continue" class="button" autofocus>{{ __('editor.read_continue') }}</button>
+    </form>
+</dialog>
 @endsection
 @push('scripts')
 <script>
 window.leStrings = @js(__('editor'));
-window.leBook = @js(['id' => $book->id, 'version' => $book->version, 'locale' => app()->getLocale()]);
+window.leBook = @js(['id' => $book->id, 'version' => $book->version, 'locale' => app()->getLocale(), 'user' => $book->user_id, 'starts' => $starts, 'lastTracked' => $lastTracked, 'chosenStart' => $chosenStart]);
+window.leBook.wordMarks = @js($book->original_formatting['word_marks'] ?? []);
+window.leBook.pendingStart = @js($pendingStart);
 </script>
 @endpush
