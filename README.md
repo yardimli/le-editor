@@ -8,10 +8,10 @@ A Turkish-first, bilingual AI book editor built with Laravel 10, Breeze, Blade, 
 - A read-only manuscript displays editorial changes; final human review happens in Word using genuine tracked changes. The revision author is configurable in Settings (default: LE Editor).
 - A full-height right-side chat has a bottom-pinned composer. Enter sends; Shift+Enter inserts a newline.
 - The assistant invites the user to approve an opening analysis. An empty first message consents; no manuscript analysis runs automatically on upload.
-- The first 5,000 words inform title, evidenced author, language, fiction/nonfiction classification and explained checkbox suggestions.
-- Checkbox choices persist across reloads. Send submits selections together with the message and locks that suggestion set. Ask for new suggestions to revise the plan.
+- The first 5,000 words inform title, evidenced author, language, fiction/nonfiction classification and a few grouped editing proposals.
+- Chat asks one question at a time, usually three or four. Answers persist across reloads. The editor summarizes the agreed work and waits for a separate affirmative reply. Changes to the summary require fresh approval.
 - The LLM interprets start, pause/stop, continue and restart in context. Restart asks whether to retain current edits or use the original, then asks for confirmation.
-- Each chat request includes five completed user/assistant pairs, current selections, the agreed prompt and run state. Assistant replies use the UI language.
+- Planning answers use the saved questions and answers without resending the manuscript. General chat includes up to five completed user/assistant pairs, the agreed prompt and run state. Assistant replies use the UI language.
 - Block observations appear in chat. A material deviation pauses before applying the block and asks a follow-up; the answer updates instructions before continuing.
 - Model and thinking preferences live in Settings. A pause button records the pause in chat and invalidates in-flight editing results.
 - Browser-driven sequential processing, retained run history, source-formatting preservation, private reusable DOCX downloads and API cost history.

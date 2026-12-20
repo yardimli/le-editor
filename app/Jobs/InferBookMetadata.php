@@ -30,9 +30,10 @@ class InferBookMetadata implements ShouldQueue
                 $locked = Book::lockForUpdate()->find($book->id);
                 if (!$locked || $locked->metadata_status !== 'pending') return;
                 $locked->update(['title' => $data['title'], 'author' => $data['author'] ?? null,
-                    'language' => $data['language'], 'editorial_genre' => $data['genre'], 'editorial_plan' => $data['suggestions'],
+                    'language' => $data['language'], 'editorial_genre' => $data['genre'], 'editorial_plan' => $data['interview'] ?? [],
+                    'editorial_stage' => $data['stage'] ?? 'ready',
                     'metadata_status' => 'complete', 'metadata_error' => null]);
-                $locked->editorialMessages()->create(['role' => 'assistant', 'content' => $data['message'], 'suggestions' => $data['suggestions']]);
+                $locked->editorialMessages()->create(['role' => 'assistant', 'content' => $data['message']]);
             });
         } catch (\Throwable $e) {
             app(BrowserQueue::class)->commit($book->user_id, $this->token, fn () => Book::whereKey($book->id)->where('metadata_status', 'pending')

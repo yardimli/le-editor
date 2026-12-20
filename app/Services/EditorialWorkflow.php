@@ -51,9 +51,12 @@ class EditorialWorkflow
         }
         if ($action === 'plan') {
             $book->update(['title' => $data['title'], 'author' => $data['author'] ?? null,
-                'language' => $data['language'], 'editorial_genre' => $data['genre'], 'editorial_plan' => $data['suggestions'],
+                'language' => $data['language'], 'editorial_genre' => $data['genre'],
                 'metadata_status' => 'complete', 'metadata_error' => null]);
-            if (in_array($book->editorial_stage, ['awaiting_consent', 'editing'])) $book->update(['editorial_stage' => 'ready']);
+        }
+        if (isset($data['interview'])) {
+            $book->update(['editorial_stage' => $data['stage'], 'editorial_plan' => $data['interview']]);
+            return;
         }
         if ($action === 'pause') {
             $book->activeRun?->update(['status' => 'cancelled']);
@@ -70,7 +73,11 @@ class EditorialWorkflow
         if ($action === 'confirm_restart' && $book->editorial_stage === 'restart_confirmation' && $book->restart_source) {
             $this->start($book, $book->restart_source);
         } elseif (in_array($action, ['start', 'resume', 'pass'])) {
-            if (in_array($book->editorial_stage, ['awaiting_consent', 'restart_choice', 'restart_confirmation'])) return;
+            if ($book->editorial_stage === 'confirming_plan') {
+                if (!empty($data['confirmed'])) $this->start($book, 'current');
+                return;
+            }
+            if (in_array($book->editorial_stage, ['awaiting_consent', 'clarifying', 'restart_choice', 'restart_confirmation'])) return;
             if ($book->editorial_stage === 'awaiting_followup' && empty($data['prompt'])) return;
             $run = $book->activeRun;
             if (!empty($book->original_formatting['pending_target'])) {

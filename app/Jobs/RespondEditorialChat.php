@@ -15,7 +15,7 @@ class RespondEditorialChat {
             $queue->commit($book->user_id, $this->token, function () use ($message, $book, $data) {
                 $book = \App\Models\Book::lockForUpdate()->findOrFail($book->id);
                 $message->update(['status' => 'complete']);
-                $book->editorialMessages()->create(['role' => 'assistant', 'reply_to' => $message->id, 'content' => $data['message'], 'suggestions' => $data['suggestions'], 'selected' => []]);
+                $book->editorialMessages()->create(['role' => 'assistant', 'reply_to' => $message->id, 'content' => $data['message']]);
                 app(\App\Services\EditorialWorkflow::class)->apply($book, $data);
             });
         } catch (\Throwable $e) {

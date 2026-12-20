@@ -30,13 +30,7 @@ function harness(wordMarks = []) {
     const editor = context.startBookEditor({$, $$: () => boxes(), t: key => key, request: async (url, method, data) => {
         calls.push({url,method,data});
         if (state.loadError) throw new Error('Could not load manuscript');
-        if (method === 'PATCH') {
-            const item = state.chat[0]; assert.equal(data.version, item.selection_version);
-            item.selected = [...data.selected]; item.selection_version++;
-            return {version:item.selection_version};
-        }
         if (method === 'POST' && url.endsWith('/chat')) {
-            if (data.suggestion_id) state.chat[0].submitted_at = 'now';
             state.chat.push({id:2,role:'user',content:data.content,status:'pending'});
             return {ok:true};
         }
@@ -113,6 +107,31 @@ test('the editor swaps Pause for Resume and resumes the displayed run', async ()
     assert.equal(h.calls.find(c => c.url.endsWith('/resume')).data.run_id,73);
 });
 
+test('only pending chat messages show the waiting spinner', async () => {
+    const h = harness();
+    const waiting = () => descendants(h.$('#chat-messages')).filter(n => n.className === 'hint chat-pending');
+    h.state.chat = [{role:'user',status:'pending',content:'Hello'}];
+    await h.editor.poll();
+    assert.equal(waiting().length, 1);
+    assert.equal(waiting()[0].textContent, 'chat_pending');
+    for (const status of ['complete', 'failed']) {
+        h.state.chat[0].status = status;
+        await h.editor.poll();
+        assert.equal(waiting().length, 0);
+    }
+});
+
+test('chat explains a rejected key and preserves the fallback for older failures', async () => {
+    const h = harness();
+    h.state.chat = [
+        {role:'user',status:'failed',kind:'error:chat_user_key'},
+        {role:'user',status:'failed',kind:'conversation'},
+    ];
+    await h.editor.poll();
+    const hints = descendants(h.$('#chat-messages')).filter(n => n.className === 'hint');
+    assert.deepEqual(hints.map(n => n.textContent), ['chat_user_key','chat_failed']);
+});
+
 test('Enter sends, Shift+Enter and IME composition do not submit', async () => {
     const h = harness(); await h.editor.poll();
     let prevented = 0;
@@ -124,18 +143,21 @@ test('Enter sends, Shift+Enter and IME composition do not submit', async () => {
     assert.equal(h.$('#chat-form').submitted, 1);
 });
 
-test('selection writes finish before Send and submitted suggestions stay readonly after refresh', async () => {
+test('planning questions and confirmation use plain chat even with legacy suggestions', async () => {
     const h = harness();
-    h.state.editorial_stage = 'ready';
-    h.state.chat = [{id:1,role:'assistant',content:'Plan',status:'complete',selection_version:1,selected:[],suggestions:[{label:'Grammar',instruction:'Fix grammar',reason:'Several grammar errors'}]}];
+    h.state.editorial_stage = 'clarifying';
+    h.state.chat = [{id:1,role:'assistant',content:'Correct grammar?',status:'complete',suggestions:[{label:'Grammar'}]}];
     await h.editor.poll();
-    const box = h.boxes()[0]; box.checked = true; box.listeners.change();
+    assert.equal(h.boxes().length, 0);
+    assert.equal(h.$('#chat-input').placeholder, 'chat_answer');
+    h.state.editorial_stage = 'confirming_plan';
+    await h.editor.poll();
+    assert.equal(h.$('#chat-input').placeholder, 'chat_confirm_placeholder');
+    assert.equal(h.$('#chat-send').disabled, true);
+    h.$('#chat-input').value = 'go ahead'; h.$('#chat-input').listeners.input();
     await h.$('#chat-form').listeners.submit({preventDefault(){}});
-    assert.equal(h.calls.find(c => c.method === 'PATCH').data.selected[0], 0);
-    const sent = h.calls.find(c => c.method === 'POST').data;
-    assert.equal(sent.selection_version, 2); assert.equal(sent.suggestion_id, 1);
-    await h.editor.poll();
-    assert.equal(h.boxes()[0].checked, true); assert.equal(h.boxes()[0].disabled, true);
+    assert.equal(h.calls.some(c => c.method === 'PATCH'), false);
+    assert.equal(h.calls.find(c => c.method === 'POST').data.content, 'go ahead');
 });
 
 test('empty messages are allowed for opening consent but not ordinary conversation', async () => {

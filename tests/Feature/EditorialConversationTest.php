@@ -14,6 +14,25 @@ class EditorialConversationTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_rejected_api_key_is_reported_in_chat_when_queue_request_succeeds(): void
+    {
+        $book = $this->book();
+        $book->user->update(['openrouter_api_key' => 'test-bad-key']);
+        config(['editor.dev_mode' => false, 'editor.api_key' => 'test-server', 'editor.providers' => ['test']]);
+        \Illuminate\Support\Facades\Http::fake([
+            '*/models' => \Illuminate\Support\Facades\Http::response(['data' => [[
+                'id' => 'test/model', 'name' => 'Test', 'pricing' => ['completion' => '0.000002'],
+            ]]]),
+            '*/chat/completions' => \Illuminate\Support\Facades\Http::response(['error' => ['message' => 'private provider detail']], 401),
+        ]);
+        $this->postJson("/books/{$book->id}/chat", ['content' => 'Plan'])->assertOk();
+        $this->postJson('/queue/step')->assertOk();
+        $this->assertDatabaseHas('api_logs', ['book_id' => $book->id, 'http_status' => 401]);
+        $this->getJson("/books/{$book->id}/state?all=1")->assertOk()
+            ->assertJsonPath('chat.0.status', 'failed')->assertJsonPath('chat.0.kind', 'error:chat_user_key')
+            ->assertDontSee('test-bad-key')->assertDontSee('private provider detail');
+    }
+
     public function test_opening_and_initial_plan_report_the_actual_word_annotations(): void
     {
         $book = $this->book();
@@ -46,7 +65,7 @@ class EditorialConversationTest extends TestCase
             $this->assertStringContainsString('tell the user', $args[2]);
         });
         app(BrowserQueue::class)->step($book->user_id);
-        $this->assertSame('ready', $book->fresh()->editorial_stage);
+        $this->assertSame('clarifying', $book->fresh()->editorial_stage);
     }
 
     public function test_resume_button_preserves_the_run_and_skips_completed_blocks(): void
@@ -277,30 +296,65 @@ class EditorialConversationTest extends TestCase
         app(BrowserQueue::class)->step($book->user_id);
     }
 
-    public function test_selections_persist_are_owned_versioned_and_lock_on_submission(): void
+    public function test_an_open_legacy_checklist_becomes_one_chat_question_once(): void
     {
         $book = $this->book();
-        $message = $book->editorialMessages()->create(['role' => 'assistant', 'content' => 'Choose checks',
-            'suggestions' => [['label' => 'Grammar', 'instruction' => 'Fix grammar.', 'reason' => 'Grammar errors.']], 'selected' => []]);
-        $url = "/books/{$book->id}/chat/{$message->id}/selections";
-        $this->patchJson($url, ['selected' => [0], 'version' => 1])->assertOk()->assertJsonPath('version', 2);
-        $this->getJson("/books/{$book->id}/state")->assertJsonPath('chat.0.selected.0', 0);
-        $this->patchJson($url, ['selected' => [], 'version' => 1])->assertStatus(409);
-        $this->patchJson($url, ['selected' => [8], 'version' => 2])->assertStatus(422);
-        $this->actingAs(User::factory()->create())->patchJson($url, ['selected' => [], 'version' => 2])->assertNotFound();
-        $this->actingAs($book->user)->postJson("/books/{$book->id}/chat", ['content' => '', 'suggestion_id' => $message->id, 'selection_version' => 2])->assertOk();
-        $this->assertNotNull($message->fresh()->submitted_at);
-        $this->patchJson($url, ['selected' => [], 'version' => 2])->assertStatus(409);
-        $this->answer(['prompt' => 'Fix grammar. Preserve voice.'], function ($args) {
-            $input = json_decode($args[3], true);
-            $this->assertSame('Fix grammar.', $input['submitted_selections'][0]['instruction']);
-        });
-        app(BrowserQueue::class)->step($book->user_id);
-        $this->assertSame('Fix grammar. Preserve voice.', $book->fresh()->prompt);
-        $this->assertNull($book->fresh()->active_run_id);
-        $this->send($book, 'Yes', ['action' => 'start']);
-        $this->assertSame('queued', $book->fresh()->activeRun->status);
-        $this->assertSame('Fix grammar. Preserve voice.', $book->fresh()->activeRun->prompt);
+        $items = [['label' => 'Style', 'instruction' => 'Preserve voice.', 'reason' => 'Distinct voice.']];
+        $book->update(['editorial_plan' => $items]);
+        $book->editorialMessages()->create(['role' => 'assistant', 'content' => 'Plan', 'suggestions' => $items]);
+        $this->get("/books/{$book->id}")->assertOk();
+        $this->get("/books/{$book->id}")->assertOk();
+        $this->assertSame(2, $book->editorialMessages()->count());
+        $this->assertSame('clarifying', $book->fresh()->editorial_stage);
+        $this->assertStringContainsString('Preserve voice.', $book->editorialMessages()->latest('id')->first()->content);
+    }
+
+    public function test_group_answers_and_final_approval_are_separate_chat_turns(): void
+    {
+        $book = $this->book();
+        $book->update(['editorial_stage' => 'awaiting_consent']);
+        $this->send($book, '', ['action' => 'plan', 'message' => 'I found repetitions. Shall I start?', 'prompt' => 'Unapproved.',
+            'suggestions' => [
+                ['label' => 'Highlights', 'reason' => 'Repeated words.', 'instruction' => 'Review highlights.', 'question' => 'Review yellow highlights?'],
+                ['label' => 'Tone', 'reason' => 'Mixed tone.', 'instruction' => 'Change tone.', 'question' => 'Change tone?'],
+                ['label' => 'Grammar', 'reason' => 'Typos.', 'instruction' => 'Fix grammar.', 'question' => 'Correct grammar?'],
+            ]]);
+        $last = fn () => $book->editorialMessages()->latest('id')->first()->content;
+        $this->assertSame("I found repetitions.\n\nReview yellow highlights?", $last());
+        $this->send($book, 'Yes, only repeats', ['decision' => 'custom', 'instruction' => 'Check highlighted repeats only.']);
+        $this->assertSame('Change tone?', $last());
+        $this->send($book, 'no', ['decision' => 'decline']);
+        $this->assertSame('Correct grammar?', $last());
+        $this->send($book, 'yes go ahead', ['decision' => 'accept']);
+        $this->assertSame('confirming_plan', $book->fresh()->editorial_stage);
+        $this->assertStringContainsString('Check highlighted repeats only.', $last());
+        $this->assertStringContainsString('Fix grammar.', $last());
+        $this->assertStringNotContainsString('Change tone.', $last());
+        $this->assertSame('Preserve voice.', $book->fresh()->prompt);
+        $this->assertNull($book->fresh()->activeRun);
+        $this->postJson("/books/{$book->id}/chat", ['content' => ''])->assertStatus(422);
+        $this->send($book, 'no', ['decision' => 'decline']);
+        $this->send($book, 'Just grammar', ['decision' => 'revise', 'goals' => ['Fix grammar.']]);
+        $this->assertStringNotContainsString('repeats', $last());
+        $this->assertNull($book->fresh()->activeRun);
+        $this->send($book, 'good go ahead', ['decision' => 'confirm']);
+        $this->assertSame('editing', $book->fresh()->editorial_stage);
+        $this->assertSame('Fix grammar.', $book->fresh()->activeRun->prompt);
+    }
+
+    public function test_clarification_and_declining_every_group_cannot_start_an_edit(): void
+    {
+        $book = $this->book();
+        $this->send($book, 'Plan', ['action' => 'plan', 'suggestions' => array_fill(0, 8,
+            ['label' => 'Tone', 'reason' => 'Mixed tone.', 'instruction' => 'Change tone.'])]);
+        $this->assertCount(4, $book->fresh()->editorial_plan['groups']);
+        $this->send($book, 'Why?', ['decision' => 'clarify', 'question' => 'The tone changes. Make it consistent?']);
+        $this->send($book, 'yes', ['decision' => 'confirm']);
+        $this->assertSame(0, $book->fresh()->editorial_plan['index']);
+        for ($i = 0; $i < 4; $i++) $this->send($book, 'no', ['decision' => 'decline']);
+        $this->assertSame('clarifying', $book->fresh()->editorial_stage);
+        $this->assertSame([], $book->fresh()->editorial_plan['goals']);
+        $this->assertNull($book->fresh()->activeRun);
     }
 
     public function test_restart_requires_source_and_confirmation_and_uses_requested_baseline(): void

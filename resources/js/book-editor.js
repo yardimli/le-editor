@@ -11,8 +11,7 @@ export function startBookEditor({ $, $$, request, t }) {
     }
     const position = book.starts?.length ? readingPosition(book, $, t) : null;
     let state = {}, tokens = {}, polling = null, sending = false, chatSignature = '';
-    let selectionWrites = Promise.resolve(), selectionError = null;
-    const cards = new Map(), drafts = new Map();
+    const cards = new Map();
     const status = copy => { $('#chat-status').textContent = copy; };
     let savingStart = false;
     const updateStart = position && paragraphStart($('#book-blocks'), $('#paragraph-start'), async paragraph => {
@@ -136,24 +135,12 @@ export function startBookEditor({ $, $$, request, t }) {
         $('#work-error').textContent = run?.error ? t(run.error) : '';
         $('#pause-work').classList.toggle('hidden', !['queued', 'running'].includes(run?.status) && !state.chat?.some(item => item.status === 'pending'));
     }
-    function activeSuggestions() {
-        return [...(state.chat || [])].reverse().find(item => item.role === 'assistant' && item.suggestions?.length && !item.submitted_at);
-    }
     function updateSend() {
         const awaiting = state.chat?.some(item => item.status === 'pending');
         updateStart?.(!sending && !savingStart && !awaiting && !['queued','running'].includes(state.run?.status));
-        $('#chat-send').disabled = savingStart || sending || awaiting || (!$('#chat-input').value.trim() && state.editorial_stage !== 'awaiting_consent' && !activeSuggestions());
-    }
-    function saveSelection(item, selected) {
-        const draft = drafts.get(item.id) || {selected: item.selected || [], version: item.selection_version};
-        draft.selected = selected; drafts.set(item.id, draft); selectionError = null;
-        selectionWrites = selectionWrites.then(async () => {
-            const result = await request(`${base}/chat/${item.id}/selections`, 'PATCH', {selected, version: draft.version});
-            draft.version = result.version;
-        }).catch(error => {
-            selectionError = error; status(error.message); drafts.delete(item.id); chatSignature = '';
-        });
-        return selectionWrites;
+        $('#chat-input').placeholder = t(state.editorial_stage === 'confirming_plan' ? 'chat_confirm_placeholder'
+            : state.editorial_stage === 'clarifying' ? 'chat_answer' : 'chat_placeholder');
+        $('#chat-send').disabled = savingStart || sending || awaiting || (!$('#chat-input').value.trim() && state.editorial_stage !== 'awaiting_consent');
     }
     function renderChat(messages) {
         const key = JSON.stringify(messages);
@@ -165,33 +152,14 @@ export function startBookEditor({ $, $$, request, t }) {
         for (const item of messages) {
             const entry = document.createElement('article'); entry.className = `chat-message chat-${item.role}`;
             const role = document.createElement('strong'); role.textContent = t(item.role === 'user' ? 'you' : 'editorial_assistant');
-            const body = document.createElement('p'); body.textContent = item.content || t(item.suggestions?.length ? 'chat_selected_sent' : 'chat_agree');
+            const body = document.createElement('p'); body.textContent = item.content || t('chat_agree');
             entry.append(role, body);
-            if (item.role === 'assistant') {
-                const draft = drafts.get(item.id);
-                if (draft && item.selection_version >= draft.version && JSON.stringify(item.selected || []) === JSON.stringify(draft.selected)) drafts.delete(item.id);
-                const selected = drafts.get(item.id)?.selected || item.selected || [];
-                (item.suggestions || []).forEach((suggestion, index) => {
-                    const label = document.createElement('label'); label.className = 'chat-option';
-                    const box = document.createElement('input'); box.type = 'checkbox'; box.checked = selected.includes(index);
-                    box.disabled = !!item.submitted_at || sending; box.dataset.messageId = item.id;
-                    const copy = document.createElement('span'), title = document.createElement('strong'), reason = document.createElement('small');
-                    title.textContent = suggestion.label; reason.textContent = suggestion.reason || suggestion.instruction;
-                    copy.append(title, reason); label.append(box, copy); entry.append(label);
-                    box.addEventListener('change', () => {
-                        const chosen = new Set(drafts.get(item.id)?.selected || item.selected || []);
-                        if (box.checked) chosen.add(index); else chosen.delete(index);
-                        saveSelection(item, [...chosen].sort((a, b) => a - b));
-                    });
-                });
-                if (item.suggestions?.length) {
-                    const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = t(item.submitted_at ? 'chat_selection_locked' : 'chat_check_send'); entry.append(hint);
-                }
-            } else if (item.suggestions?.length) {
-                const summary = document.createElement('p'); summary.className = 'hint'; summary.textContent = item.suggestions.map(s => s.label).join(' · '); entry.append(summary);
-            }
             if (item.status !== 'complete') {
-                const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = t(item.status === 'failed' ? 'chat_failed' : 'chat_pending'); entry.append(hint);
+                const hint = document.createElement('p');
+                hint.className = item.status === 'pending' ? 'hint chat-pending' : 'hint';
+                const reason = item.kind?.startsWith('error:') ? item.kind.slice(6) : 'chat_failed';
+                hint.textContent = t(item.status === 'failed' ? reason : 'chat_pending');
+                entry.append(hint);
             }
             log.append(entry);
         }
@@ -229,16 +197,12 @@ export function startBookEditor({ $, $$, request, t }) {
     $('#chat-form').addEventListener('submit', async event => {
         event.preventDefault(); if (sending || $('#chat-send').disabled) return;
         sending = true; updateSend();
-        $$('#chat-messages input[type=checkbox]').forEach(box => { box.disabled = true; });
         const content = $('#chat-input').value;
         try {
-            await selectionWrites;
-            if (selectionError) throw selectionError;
-            const suggestion = activeSuggestions();
             const scope = position?.scope() || {};
-            await request(`${base}/chat`, 'POST', {content, ...scope, ...(suggestion ? {suggestion_id: suggestion.id, selection_version: drafts.get(suggestion.id)?.version || suggestion.selection_version} : {})});
+            await request(`${base}/chat`, 'POST', {content, ...scope});
             if ($('#chat-input').value === content) $('#chat-input').value = '';
-            status(''); drafts.clear(); await refresh(true);
+            status(''); await refresh(true);
             window.dispatchEvent(new Event('queue-poll'));
         } catch (error) { status(error.message); }
         finally { sending = false; chatSignature = ''; renderChat(state.chat || []); }

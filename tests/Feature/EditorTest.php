@@ -739,7 +739,7 @@ class EditorTest extends TestCase
         unlink($path);
     }
 
-    public function test_upload_analyzes_only_first_5000_words_and_saves_checkbox_plan(): void
+    public function test_upload_analyzes_only_first_5000_words_and_asks_the_first_question(): void
     {
         Queue::fake(); Storage::fake('local'); $this->catalog();
         $text = implode(' ', array_fill(0, 5100, 'kelime'));
@@ -760,7 +760,7 @@ class EditorTest extends TestCase
         $this->assertSame('Yeni Başlık', $book->fresh()->title);
         $this->assertSame('Yazar', $book->fresh()->author);
         $this->assertSame('fiction', $book->fresh()->editorial_genre);
-        $this->assertSame('Dili düzelt.', $book->editorialMessages()->where('role', 'assistant')->latest('id')->first()->suggestions[0]['instruction']);
+        $this->assertSame('Dili düzelt.', $book->fresh()->editorial_plan['groups'][0]['instruction']);
         $this->assertEmpty($book->fresh()->prompt);
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/chat/completions')
             && app(TextEditor::class)->words(json_decode($request['messages'][1]['content'], true)['excerpt']) === 5000);
@@ -781,7 +781,7 @@ class EditorTest extends TestCase
         app(BrowserQueue::class)->step($book->user_id);
         $this->assertSame('Polish lightly.', $book->fresh()->prompt);
         $this->assertSame('complete', $book->editorialMessages()->first()->status);
-        $this->getJson("/books/{$book->id}/state")->assertJsonPath('chat.1.suggestions.0.instruction', 'Clarify dialogue.');
+        $this->getJson("/books/{$book->id}/state")->assertJsonMissingPath('chat.1.suggestions')->assertJsonPath('chat.1.content', "Consider dialogue clarity.\n\nClarify dialogue.\nShould I include these edits in the plan?");
         Http::assertSent(fn ($request) => str_ends_with($request->url(), '/chat/completions') && str_contains($request['messages'][0]['content'], 'Respond in English')
             && str_contains($request['messages'][1]['content'], 'Focus on dialogue'));
     }

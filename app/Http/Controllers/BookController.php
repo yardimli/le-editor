@@ -37,22 +37,6 @@ class BookController extends Controller
         return back();
     }
 
-    public function selections(Request $request, Book $book, \App\Models\EditorialMessage $message)
-    {
-        $this->owner($book);
-        abort_unless($message->book_id === $book->id, 404);
-        $data = $request->validate(['selected' => 'present|array|max:8', 'selected.*' => 'integer|min:0|distinct', 'version' => 'required|integer']);
-        return DB::transaction(function () use ($book, $message, $data) {
-            Book::lockForUpdate()->findOrFail($book->id);
-            $locked = \App\Models\EditorialMessage::lockForUpdate()->findOrFail($message->id);
-            abort_if($locked->submitted_at || $locked->role !== 'assistant', 409, __('editor.conflict'));
-            abort_unless($locked->selection_version === $data['version'], 409, __('editor.conflict'));
-            foreach ($data['selected'] as $index) abort_unless(isset($locked->suggestions[$index]), 422);
-            $locked->update(['selected' => $data['selected'], 'selection_version' => $locked->selection_version + 1]);
-            return response()->json(['version' => $locked->selection_version]);
-        });
-    }
-
     public function startParagraph(Request $request, Book $book)
     {
         $this->owner($book);
@@ -75,7 +59,7 @@ class BookController extends Controller
     public function chat(Request $request, Book $book)
     {
         $this->owner($book);
-        $data = $request->validate(['content' => 'present|nullable|string|max:4000', 'suggestion_id' => 'nullable|integer', 'selection_version' => 'required_with:suggestion_id|integer',
+        $data = $request->validate(['content' => 'present|nullable|string|max:4000',
             'start_paragraph' => 'sometimes|integer|min:1']);
         DB::transaction(function () use ($book, $data) {
             $user = \App\Models\User::lockForUpdate()->findOrFail($book->user_id);
@@ -87,20 +71,12 @@ class BookController extends Controller
                 $format['start_paragraph'] = (int) $data['start_paragraph'];
             }
             if ($format !== $locked->original_formatting) $locked->update(['original_formatting' => $format]);
-            $selection = [];
-            if (!empty($data['suggestion_id'])) {
-                $suggestion = $locked->editorialMessages()->lockForUpdate()->findOrFail($data['suggestion_id']);
-                abort_if($suggestion->submitted_at || $suggestion->role !== 'assistant', 409, __('editor.conflict'));
-                abort_unless($suggestion->selection_version === $data['selection_version'], 409, __('editor.conflict'));
-                foreach ($suggestion->selected ?? [] as $index) $selection[] = $suggestion->suggestions[$index];
-                $suggestion->update(['submitted_at' => now()]);
-            }
             $content = trim($data['content'] ?? '');
-            abort_if($content === '' && empty($data['suggestion_id']) && $locked->editorial_stage !== 'awaiting_consent', 422, __('editor.chat_message_required'));
+            abort_if($content === '' && $locked->editorial_stage !== 'awaiting_consent', 422, __('editor.chat_message_required'));
             // Fence an in-flight edit before interpreting a possible stop or new instruction.
             if ($locked->activeRun?->isActive()) $locked->activeRun->update(['status' => 'cancelled']);
             $user->forceFill(['llm_paused' => false, 'llm_lease' => null, 'llm_lease_until' => null])->save();
-            $locked->editorialMessages()->create(['role' => 'user', 'content' => $content, 'suggestions' => $selection, 'status' => 'pending']);
+            $locked->editorialMessages()->create(['role' => 'user', 'content' => $content, 'status' => 'pending']);
         });
         return response()->json(['ok' => true]);
     }
@@ -186,6 +162,20 @@ class BookController extends Controller
             elseif (!$opening && !$book->editorialMessages()->exists()) {
                 app(\App\Services\EditorialWorkflow::class)->say($book, 'chat_opening', 'opening');
             }
+        } elseif ($book->editorial_stage === 'ready' && isset($book->editorial_plan[0]['instruction'])) {
+            // A legacy, unsubmitted plan would otherwise leave the reader with no way to answer.
+            DB::transaction(function () use ($book) {
+                $locked = Book::lockForUpdate()->findOrFail($book->id);
+                if ($locked->editorial_stage !== 'ready') return;
+                $last = $locked->editorialMessages()->latest('id')->first();
+                if ($last?->role !== 'assistant' || !$last->suggestions || $last->submitted_at) return;
+                $turn = app(\App\Services\EditorialInterview::class)->begin($locked, [
+                    'message' => '', 'suggestions' => $last->suggestions,
+                ]);
+                $locked->update(['editorial_stage' => $turn['stage'], 'editorial_plan' => $turn['interview']]);
+                $locked->editorialMessages()->create(['role' => 'assistant', 'content' => $turn['message']]);
+            });
+            $book->refresh();
         }
         return view('books.show', [
             'starts' => array_column($format['paragraphs'] ?? [], 'start'),
@@ -283,7 +273,7 @@ class BookController extends Controller
             'author' => $book->author,
             'editorial_stage' => $book->editorial_stage,
             'pending_start' => !empty($book->original_formatting['start_pending']) ? $book->original_formatting['start_paragraph'] : null,
-            'chat' => $book->editorialMessages()->orderBy('id')->get(['id', 'role', 'content', 'suggestions', 'selected', 'submitted_at', 'selection_version', 'kind', 'status']),
+            'chat' => $book->editorialMessages()->orderBy('id')->get(['id', 'role', 'content', 'kind', 'status']),
             'learning_hint' => $book->learn && !$book->learning_hint_dismissed && $waiting > 50,
             'learning_awaiting' => $waiting, 'learning_requested' => (bool) $book->learning_requested,
             'learning_failed' => Feedback::where('book_id', $book->id)->where('status', 'failed')->count(),
