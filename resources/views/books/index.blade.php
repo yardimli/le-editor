@@ -41,5 +41,6 @@
         </form>
     </aside>
 </div>
+@include('components.import-progress', ['step' => 'import_reading'])
 @include('components.book-analysis')
 @endsection

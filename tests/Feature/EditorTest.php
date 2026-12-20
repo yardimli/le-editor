@@ -749,6 +749,9 @@ class EditorTest extends TestCase
         $this->actingAs($user)->post('/books', ['file' => $file])->assertRedirect();
         Queue::assertNotPushed(InferBookMetadata::class);
         $book = Book::firstOrFail();
+        $this->get(route('books.show', $book))->assertOk()->assertSee('id="import-progress"', false)
+            ->assertSee('id="import-status"', false)->assertSee('showModal()', false);
+        $this->get(route('books.show', $book))->assertOk()->assertDontSee('id="import-progress"', false);
         Http::fake(['*/chat/completions' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => '{"action":"plan","title":"Yeni Başlık","author":"Yazar","language":"tr","genre":"fiction","message":"Planınız","suggestions":[{"label":"Dil","instruction":"Dili düzelt.","reason":"Dil hataları var."}]}']]]])]);
         $this->assertSame('awaiting_consent', $book->metadata_status);
         $this->assertNull(app(BrowserQueue::class)->state($user->id)['task']);

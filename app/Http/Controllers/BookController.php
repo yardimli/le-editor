@@ -159,7 +159,7 @@ class BookController extends Controller
         app(\App\Services\EditorialWorkflow::class)->say($book, 'chat_opening', 'opening');
         $book->versions()->create(['text' => $book->text, 'italics' => $book->italics, 'reason' => 'import']);
         app(BrowserQueue::class)->resume(auth()->id(), false);
-        return redirect()->route('books.show', $book)->with('status', __('editor.import_notice'));
+        return redirect()->route('books.show', $book)->with('imported_book', $book->id);
     }
 
     public function show(Book $book, TextEditor $editor)

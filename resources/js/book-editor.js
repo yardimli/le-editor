@@ -5,6 +5,10 @@ import { appendFormatted, sliceRanges } from './italics';
 
 export function startBookEditor({ $, $$, request, t }) {
     const book = window.leBook, base = `/books/${book.id}`;
+    const importDialog = $('#import-progress');
+    function finishImport() {
+        if (importDialog?.open) importDialog.close();
+    }
     const position = book.starts?.length ? readingPosition(book, $, t) : null;
     let state = {}, tokens = {}, polling = null, sending = false, chatSignature = '';
     let selectionWrites = Promise.resolve(), selectionError = null;
@@ -19,7 +23,7 @@ export function startBookEditor({ $, $$, request, t }) {
                 paragraph: position.numberAt(Number(paragraph.dataset.source)),
             });
             position.select(number);
-            status(t('start_saved').replace(':number', number));
+            status(t('start_saved'));
         } catch (error) { status(error.message); }
         finally { savingStart = false; updateSend(); }
     });
@@ -121,7 +125,6 @@ export function startBookEditor({ $, $$, request, t }) {
             }
             if (!chunk.segments?.length) for (const mark of marks) paragraph.append(wordNode(mark));
         }
-        position?.render(state.run, chunks);
     }
     function renderProgress() {
         const run = state.run, total = run?.total_chunks || state.chunk_count || 1;
@@ -202,10 +205,19 @@ export function startBookEditor({ $, $$, request, t }) {
             window.leQueueState = update.queue;
             $('#book-title').textContent = state.title;
             renderChat(state.chat || []); renderProgress();
-            if (update.chunks) renderBlocks(update.chunks);
+            if (update.chunks) {
+                renderBlocks(update.chunks);
+                // Close before the reading-position dialog can take focus.
+                finishImport();
+                position?.render(state.run, update.chunks);
+            }
             if (position && 'pending_start' in update && !savingStart) position.marker(update.pending_start);
             return update.queue;
-        }).finally(() => { polling = null; });
+        }).finally(() => {
+            // Keep the queue's connection error and retry control accessible.
+            finishImport();
+            polling = null;
+        });
         return polling;
     }
     $('#chat-input').addEventListener('input', updateSend);

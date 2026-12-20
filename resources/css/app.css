@@ -59,7 +59,7 @@
     .change.focused { outline: 2px solid var(--accent); outline-offset: 4px; }
     .chunk-label { @apply block text-[10px] tracking-widest uppercase mb-4 mt-6 font-sans; color: var(--muted); }
     .editor-dialog { background: var(--sheet); color: var(--ink); border: 1px solid var(--line); @apply rounded-2xl p-8 max-w-lg w-[calc(100%-2rem)] shadow-2xl; }
-    .editor-dialog::backdrop { background: rgb(20 30 24 / 65%); backdrop-filter: blur(4px); }
+    .editor-dialog::backdrop { background: rgb(20 30 24 / 16%); backdrop-filter: blur(.5px); }
     progress { accent-color: var(--accent); @apply h-2 rounded-full overflow-hidden; }
     progress::-webkit-progress-bar { background: var(--line); } progress::-webkit-progress-value { background: var(--accent); }
     .history-item { border-bottom: 1px solid var(--line); @apply py-4 text-sm; }

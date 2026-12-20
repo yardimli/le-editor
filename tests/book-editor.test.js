@@ -29,6 +29,7 @@ function harness(wordMarks = []) {
     vm.runInContext(source, context);
     const editor = context.startBookEditor({$, $$: () => boxes(), t: key => key, request: async (url, method, data) => {
         calls.push({url,method,data});
+        if (state.loadError) throw new Error('Could not load manuscript');
         if (method === 'PATCH') {
             const item = state.chat[0]; assert.equal(data.version, item.selection_version);
             item.selected = [...data.selected]; item.selection_version++;
@@ -43,6 +44,31 @@ function harness(wordMarks = []) {
     }});
     return {$, boxes, editor, state, calls};
 }
+
+test('import spinner closes after the manuscript and chat render and stays closed on later polls', async () => {
+    const h = harness(), dialog = h.$('#import-progress');
+    h.state.chat = [{id:1,role:'assistant',content:'Welcome',status:'complete'}];
+    let closes = 0;
+    dialog.open = true;
+    dialog.close = () => {
+        assert.equal(h.$('#book-blocks').children.length,1);
+        assert.equal(h.$('#chat-messages').children.length,1);
+        dialog.open = false;
+        closes++;
+    };
+    await h.editor.poll();
+    await h.editor.poll();
+    assert.equal(closes,1);
+});
+
+test('import dialog releases the page on load failure so retry is available', async () => {
+    const h = harness(), dialog = h.$('#import-progress');
+    dialog.open = true;
+    dialog.close = () => { dialog.open = false; };
+    h.state.loadError = true;
+    await assert.rejects(h.editor.poll(), /Could not load/);
+    assert.equal(dialog.open,false);
+});
 
 test('manuscript displays tracked changes without editing or decision controls', async () => {
     const h = harness(); await h.editor.poll();

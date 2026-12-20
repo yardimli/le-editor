@@ -57,7 +57,7 @@ export function readingPosition(book, $, t) {
         jump(number);
         node.classList.add('reading-target');
         $('#reading-title').textContent = t(returning || fallback ? 'read_return' : 'read_word');
-        $('#reading-detail').textContent = t(inProgress ? 'read_position' : 'read_scope').replace(':number', number);
+        $('#reading-detail').textContent = t(inProgress ? 'read_position' : 'read_scope');
         const copy = node.cloneNode(true);
         copy.querySelectorAll('del, .word-paragraph').forEach(mark => mark.remove());
         const preview = copy.textContent.trim();

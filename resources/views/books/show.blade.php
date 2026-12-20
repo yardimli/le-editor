@@ -8,6 +8,10 @@
 </div>
 @endsection
 @section('content')
+@if(session('imported_book') === $book->id)
+    @include('components.import-progress', ['step' => 'import_preparing'])
+    <script>document.getElementById('import-progress').showModal();</script>
+@endif
 <div id="book-editor" class="document-workspace">
     <div class="document-column">
         <div class="page-heading editor-heading"><h1 id="book-title">{{ $book->title }}</h1></div>

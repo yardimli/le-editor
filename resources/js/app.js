@@ -60,7 +60,21 @@ $$('form[data-confirm]').forEach(form => form.addEventListener('submit', async e
     event.preventDefault();
     if (await confirmAction(form.dataset.confirm)) HTMLFormElement.prototype.submit.call(form);
 }));
-$$('[data-upload-form]').forEach(form => form.addEventListener('submit', () => { $('button', form).disabled = true; }));
+$$('[data-upload-form]').forEach(form => {
+    const dialog = $('#import-progress'), submit = $('button', form);
+    form.addEventListener('submit', event => {
+        if (event.defaultPrevented) return;
+        if (submit.disabled) { event.preventDefault(); return; }
+        submit.disabled = true;
+        dialog.showModal();
+    });
+    // A back/forward cache restore keeps the old form and its disabled state.
+    window.addEventListener('pageshow', event => {
+        if (!event.persisted) return;
+        dialog.close();
+        submit.disabled = false;
+    });
+});
 $$('[data-copy-preset]').forEach(button => button.addEventListener('click', () => {
     const data = JSON.parse(button.dataset.copyPreset);
     const form = $('#preset-form');

@@ -19,7 +19,16 @@ class RespondEditorialChat {
                 app(\App\Services\EditorialWorkflow::class)->apply($book, $data);
             });
         } catch (\Throwable $e) {
-            $queue->commit($book->user_id, $this->token, fn () => $message->update(['status' => 'failed']));
+            // Store only known translation keys. Provider exceptions can contain private data.
+            $reason = match ($e->getMessage()) {
+                'api_key_invalid', 'api_key_required' => config('editor.dev_mode') ? 'chat_server_key' : 'chat_user_key',
+                'catalog_key_required', 'catalog_unavailable', 'model_unavailable',
+                'insufficient_credits', 'rate_limited', 'empty_output' => $e->getMessage(),
+                default => 'chat_failed',
+            };
+            $queue->commit($book->user_id, $this->token, fn () => $message->update([
+                'status' => 'failed', 'kind' => 'error:'.$reason,
+            ]));
         }
     }
 }
