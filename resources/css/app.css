@@ -166,6 +166,17 @@ input[type=radio] { width: 1rem; height: 1rem; color: var(--accent); border-colo
 @media (max-width: 600px) { .editor-dialog { padding: 1.25rem; } .dialog-actions > .button, .dialog-actions > .button-secondary { flex: 1 1 auto; } .dialog-history { flex-basis: 100% !important; } }
 
 .block-toolbar { flex-wrap: wrap; gap: .4rem .75rem; padding: .65rem 1rem; margin: 0; background: var(--accent); color: var(--sheet); border-bottom: 0; border-radius: inherit; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.block-activity { display: none; }
+.chunk-sheet.block-processing {
+    scroll-margin-top: calc(var(--editor-header-height, 100px) + 1rem);
+    background: color-mix(in srgb, var(--accent) 8%, var(--sheet));
+    border-color: var(--accent);
+}
+.block-processing .block-toolbar { background: #00695c; color: white; }
+.dark .block-processing .block-toolbar { background: #72dcc5; color: #142a24; }
+.block-processing .block-activity { display: inline-flex; align-items: center; gap: .5rem; font-weight: 600; }
+.block-activity .queue-spinner { width: 1rem; height: 1rem; border-width: 2px; }
+@media (prefers-reduced-motion: reduce) { .block-activity .queue-spinner { animation: none; } }
 .block-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem; color: inherit; font-size: .75rem; line-height: 1.5; }
 .block-summary strong { color: inherit; font-size: .8rem; }
 .block-actions { display: flex; gap: .35rem; margin-left: auto; }

@@ -402,6 +402,76 @@ class EditorialConversationTest extends TestCase
         app(BrowserQueue::class)->step($book->user_id);
     }
 
+    private function heldRewrite(): array
+    {
+        $book = $this->book();
+        $source = 'This is the original passage with a quiet voice. The author pauses to look outside and sees the familiar trees across the street. Nothing moves for several minutes.';
+        $replacement = 'Without warning everyone began rushing towards an enormous building beyond town. Suddenly dozens of birds appeared overhead while lightning lit up every window in sight.';
+        $book->update(['text' => $source, 'original_text' => $source]);
+        app(EditorialWorkflow::class)->start($book, 'original');
+        $chunk = $book->refresh()->activeRun->chunks()->first();
+        $this->answer(['edited_text' => $replacement, 'comment' => 'Fixed punctuation.', 'needs_followup' => false]);
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame('awaiting_followup', $book->fresh()->editorial_stage);
+        $this->assertSame('cancelled', $book->fresh()->activeRun->status);
+        $this->assertSame(0, $book->fresh()->activeRun->completed_chunks);
+        $this->assertSame($chunk->segments, $chunk->fresh()->segments);
+        $this->assertNull($chunk->fresh()->output);
+        $this->assertStringContainsString('Proposed wording', $book->fresh()->editorial_question);
+        $this->assertSame($source, app(\App\Services\TextEditor::class)->rendered($book->fresh(), true));
+        return [$book, $chunk, $replacement];
+    }
+
+    public function test_large_edit_needs_specific_approval_and_only_applies_the_held_output(): void
+    {
+        [$book, $chunk, $replacement] = $this->heldRewrite();
+        app(BrowserQueue::class)->resume($book->user_id);
+        $this->assertSame('cancelled', $book->fresh()->activeRun->status);
+        $this->send($book, 'continue', ['action' => 'resume', 'large_edit_decision' => 'apply']);
+        $this->assertNull($chunk->fresh()->output);
+        $this->send($book, 'No, do not apply this.', ['large_edit_decision' => 'apply']);
+        $this->assertNull($chunk->fresh()->output);
+        $this->send($book, 'Apply the proposed rewrite to this block.', ['large_edit_decision' => 'apply']);
+        $this->assertSame($replacement, $chunk->fresh()->output);
+        $this->assertSame('completed', $book->fresh()->activeRun->status);
+        $this->assertArrayNotHasKey('held_edit', $book->fresh()->editorial_plan);
+    }
+
+    public function test_skipping_a_held_rewrite_preserves_the_original(): void
+    {
+        [$book, $chunk] = $this->heldRewrite();
+        $this->send($book, 'Skip this block', ['large_edit_decision' => 'skip']);
+        $this->assertSame('completed', $chunk->fresh()->status);
+        $this->assertSame($chunk->segments, $chunk->fresh()->segments);
+        $this->assertNull($chunk->fresh()->output);
+    }
+
+    public function test_retry_uses_the_original_input_and_still_checks_for_large_edits(): void
+    {
+        [$book, $chunk, $replacement] = $this->heldRewrite();
+        $this->send($book, 'Try minimal corrections', ['large_edit_decision' => 'retry']);
+        $this->assertSame('queued', $book->fresh()->activeRun->status);
+        $this->answer(['edited_text' => $replacement, 'comment' => 'Rewritten.'], function ($args) use ($chunk) {
+            $this->assertStringContainsString('Retry this block conservatively', $args[2]);
+            $this->assertStringContainsString($chunk->source, $args[3]);
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+        $this->assertSame('awaiting_followup', $book->fresh()->editorial_stage);
+        $this->assertNull($chunk->fresh()->output);
+    }
+
+    public function test_small_corrections_are_allowed_but_moved_passages_are_flagged(): void
+    {
+        $guard = app(\App\Services\LargeEditGuard::class);
+        $a = "13\n\nKalbim yamuk yumuk atmaya devam ediyordu. Yirmi dakika dedim, yirmi dakika bekleyince bu korku geçicek. Bir nefes çektim. Ağzıma burnuma yapışan toz kokusu daha azdı. Elimi getirmek istedim, yapamadım.";
+        $b = "14\n\nBu düşünce ciğerimi kesik kesik yaptı. Keşke sigara içmeseydim. Manuel, parça parça çekiyordum nefesimi, sonra parça parça verebiliyordum. Burnumda yamukluk vardı, ondan da gelmiyordu. Burnumu koparıp atmak istedim.";
+        $before = $a."\n\n".$b;
+        $after = str_replace(['Yirmi dakika dedim', 'geçicek.'], ['“Yirmi dakika,” dedim', 'geçicek.”'], $before);
+        $this->assertNull($guard->sample($before, $after));
+        $this->assertNotNull($guard->sample($before, $b."\n\n".$a));
+        $this->assertNotNull($guard->sample($before, $a));
+    }
+
     public function test_deviation_does_not_commit_edits_and_answer_updates_prompt_before_resume(): void
     {
         $book = $this->book(); app(EditorialWorkflow::class)->start($book, 'original');

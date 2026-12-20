@@ -15,6 +15,7 @@ class Element {
     replaceChildren(...children) { this.children = children; }
     addEventListener(event, fn) { this.listeners[event] = fn; }
     remove() {}
+    scrollIntoView(options) { this.scrolls = (this.scrolls || 0) + 1; this.scrollOptions = options; }
     requestSubmit() { this.submitted = (this.submitted || 0) + 1; }
 }
 function descendants(node) { return node.children.flatMap(child => [child, ...descendants(child)]); }
@@ -38,6 +39,42 @@ function harness(wordMarks = []) {
     }});
     return {$, boxes, editor, state, calls};
 }
+
+test('editing follows the eligible block once per change and clears on pause without new chunks', async () => {
+    const h = harness();
+    h.state.run = {id: 7, status: 'running'};
+    h.state.queue = {task: {kind: 'editing', run_id: 7}};
+    h.state.chunks.push(
+        {id: 2, position: 1, status: 'pending', review_error: 'failed'},
+        {id: 3, position: 2, status: 'pending'},
+        {id: 4, position: 3, status: 'pending'}
+    );
+    await h.editor.poll();
+    const [done, skipped, current, next] = h.$('#book-blocks').children;
+    const active = card => card.classList.contains('block-processing');
+    assert.deepEqual([done, skipped, current, next].map(active), [false, false, true, false]);
+    assert.ok(descendants(current.children[0]).some(n => n.className === 'queue-spinner'));
+    assert.equal(current.scrollOptions.block, 'start');
+    await h.editor.poll();
+    assert.equal(current.scrolls, 1);
+    h.state.chunks[2].status = 'completed';
+    await h.editor.poll();
+    assert.equal(active(current), false);
+    assert.equal(next.scrolls, 1);
+    delete h.state.chunks;
+    h.state.queue.paused = true;
+    await h.editor.poll();
+    assert.equal(active(next), false);
+    h.state.queue = {task: {kind: 'editing', run_id: 8}};
+    await h.editor.poll();
+    assert.equal(active(next), false);
+    h.state.queue = {task: {kind: 'editing', run_id: 7, chunk_id: 1}};
+    await h.editor.poll();
+    assert.equal(active(done), true);
+    h.state.queue.task = null;
+    await h.editor.poll();
+    assert.equal(active(done), false);
+});
 
 test('import spinner closes after the manuscript and chat render and stays closed on later polls', async () => {
     const h = harness(), dialog = h.$('#import-progress');

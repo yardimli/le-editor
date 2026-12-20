@@ -19,7 +19,11 @@ use Illuminate\Validation\ValidationException;
 class BookController extends Controller
 {
     private function owner(Book $book): void { abort_unless($book->user_id === auth()->id(), 404); }
-    private function idle(Book $book): void { abort_if($book->activeRun?->isActive(), 409, __('editor.busy')); }
+    private function idle(Book $book): void
+    {
+        abort_if($book->activeRun?->isActive(), 409, __('editor.busy'));
+        abort_if(isset($book->editorial_plan['held_edit']), 409, __('editor.chat_waiting_answer'));
+    }
 
     public function details(Request $request, Book $book)
     {
@@ -223,6 +227,7 @@ class BookController extends Controller
             // Fence any in-flight response before replacing this block's review.
             $user = \App\Models\User::lockForUpdate()->findOrFail($book->user_id);
             $locked = Book::lockForUpdate()->findOrFail($book->id);
+            abort_if(isset($locked->editorial_plan['held_edit']), 409, __('editor.chat_waiting_answer'));
             abort_unless($chunk->editing_run_id === $locked->active_run_id, 404);
             $chunk = Chunk::lockForUpdate()->findOrFail($chunk->id);
             abort_unless($chunk->revision === $data['revision'], 409, __('editor.save_conflict'));
@@ -517,6 +522,7 @@ class BookController extends Controller
         $this->owner($book);
         DB::transaction(function () use ($book) {
             $locked = Book::lockForUpdate()->findOrFail($book->id);
+            abort_if($locked->editorial_stage === 'awaiting_followup', 409, __('editor.chat_waiting_answer'));
             $run = $locked->activeRun()->lockForUpdate()->first();
             abort_unless($run && in_array($run->status, ['failed', 'cancelled', 'queued', 'running']), 409);
             abort_unless(trim($run->prompt ?? '') !== '', 422, __('editor.prompt_required'));

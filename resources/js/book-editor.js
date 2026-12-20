@@ -12,6 +12,27 @@ export function startBookEditor({ $, $$, request, t }) {
     const position = book.starts?.length ? readingPosition(book, $, t) : null;
     let state = {}, tokens = {}, polling = null, sending = false, chatSignature = '';
     const cards = new Map();
+    let activeCard = null;
+    function followEditing(queue) {
+        const task = queue?.task;
+        let next = null;
+        if (!queue?.paused && task?.kind === 'editing' && task.run_id === state.run?.id) {
+            // Explicit reviews can target completed blocks. Ordinary passes take
+            // the first eligible pending block, just as EditChunk does.
+            const id = task.chunk_id ?? state.chunks?.find(chunk =>
+                chunk.status === 'pending' && !chunk.review_requested && !chunk.review_error
+            )?.id;
+            next = cards.get(id) ?? null;
+        }
+        if (next === activeCard) return;
+        activeCard?.classList.remove('block-processing');
+        activeCard = next;
+        if (!activeCard) return;
+        activeCard.classList.add('block-processing');
+        if (!$('#reading-dialog')?.open) {
+            activeCard.scrollIntoView({block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+        }
+    }
     const status = copy => { $('#chat-status').textContent = copy; };
     let savingStart = false;
     const updateStart = position && paragraphStart($('#book-blocks'), $('#paragraph-start'), async paragraph => {
@@ -88,7 +109,11 @@ export function startBookEditor({ $, $$, request, t }) {
             const shown = new Set();
             count.textContent = `#${chunk.position + 1} · ${t('block_edits')}: ${edits}`;
             if (marks.length) count.textContent += ` · ${t('word_changes')}: ${new Set(marks.map(m => m.id)).size}`;
-            toolbar.append(count); card.append(toolbar);
+            const activity = document.createElement('span'); activity.className = 'block-activity';
+            const spinner = document.createElement('span'); spinner.className = 'queue-spinner';
+            const label = document.createElement('span'); label.textContent = t('running');
+            activity.append(spinner, label);
+            toolbar.append(count, activity); card.append(toolbar);
             const view = document.createElement('div'); view.className = 'manuscript-text review-paragraphs'; view.dataset.review = ''; card.append(view);
             let paragraph;
             const nextParagraph = (local = 0) => {
@@ -180,6 +205,7 @@ export function startBookEditor({ $, $$, request, t }) {
                 position?.render(state.run, update.chunks);
             }
             if (position && 'pending_start' in update && !savingStart) position.marker(update.pending_start);
+            followEditing(update.queue);
             return update.queue;
         }).finally(() => {
             // Keep the queue's connection error and retry control accessible.
@@ -228,7 +254,10 @@ export function startBookEditor({ $, $$, request, t }) {
         const header = $('.site-header');
         new ResizeObserver(() => document.documentElement.style.setProperty('--editor-header-height', `${header.getBoundingClientRect().height}px`)).observe(header);
     }
-    window.addEventListener('queue-updated', renderProgress);
+    window.addEventListener('queue-updated', () => {
+        renderProgress();
+        followEditing(window.leQueueState);
+    });
     updateSend();
     return {poll: () => refresh()};
 }

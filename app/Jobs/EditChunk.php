@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Models\EditingRun;
 use App\Services\OpenRouter;
 use App\Services\BrowserQueue;
+use App\Services\LargeEditGuard;
 use App\Services\TextEditor;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -21,6 +22,25 @@ class EditChunk implements ShouldQueue
     public $timeout = 240;
     public function __construct(public int $runId, public ?string $token = null, public ?int $chunkId = null) {}
     public function middleware(): array { return [(new WithoutOverlapping('run-'.$this->runId))->releaseAfter(15)->expireAfter(270)]; }
+
+    private function pauseForQuestion(EditingRun $run, $chunk, array $result, string $question, bool $large = false, ?array $proposal = null): void
+    {
+        if ($this->chunkId) throw new \RuntimeException('suspicious_output');
+        app(BrowserQueue::class)->commit($run->book->user_id, $this->token, function () use ($run, $chunk, $question, $result, $large, $proposal) {
+            $book = \App\Models\Book::lockForUpdate()->find($run->book_id);
+            $locked = EditingRun::lockForUpdate()->find($run->id);
+            $current = \App\Models\Chunk::lockForUpdate()->find($chunk->id);
+            if (!$book || $book->active_run_id !== $run->id || !$locked?->isActive()
+                || $current?->revision !== $chunk->revision || $current->status !== 'pending') return;
+            if ($large) {
+                app(LargeEditGuard::class)->hold($book, $locked, $current, $result, $question, $proposal);
+                return;
+            }
+            $locked->update(['status' => 'cancelled', 'tokens' => $locked->tokens + $result['tokens'], 'cost' => $locked->cost + $result['cost']]);
+            $book->update(['editorial_stage' => 'awaiting_followup', 'editorial_question' => $question]);
+            $book->editorialMessages()->create(['role' => 'assistant', 'kind' => 'followup', 'content' => '#'.($chunk->position + 1).' — '.$question]);
+        });
+    }
 
     private function previousContext(EditingRun $run, int $position): string
     {
@@ -100,8 +120,13 @@ class EditChunk implements ShouldQueue
             if ($run->italicize) $system .= " Apply the requested italic emphasis using <le-italic>word or phrase</le-italic>.";
             else $system .= " Do not introduce new italic emphasis.";
             $withComment = $run->book->editorial_plan !== null;
+            $system .= "\nDefault to the smallest local corrections. Keep sentences, paragraphs, section numbers and headings in place. Never move, duplicate, condense or replace whole passages for fluency. Preserve intact wording around corrections.";
+            if (($run->book->editorial_plan['minimal_retry'] ?? null) === $chunk->id) {
+                $system .= "\nRetry this block conservatively. Limit changes to isolated corrections. Leave passages requiring a larger rewrite intact.";
+            }
             if ($withComment) {
                 $locale = $run->book->user->locale === 'en' ? 'English' : 'Turkish';
+                $system .= "\nBefore any substantial rewrite, removal, insertion or reordering, return needs_followup=true with the original edited_text and one question in {$locale}. Quote a short passage, explain the proposed change and ask whether to keep it as is or make a specific correction. Do not perform the rewrite.";
                 $system .= "\nResponse format override: Return ONLY JSON with edited_text (the complete edited manuscript excerpt, preserving its original language and inline tags) and comment (a short, specific editorial observation about this block in {$locale}, explaining changes or issues relevant to the chosen instructions). Also return needs_followup (boolean) and question (a specific question in the UI language, or null). If this block materially deviates from the agreed editorial instructions or needs an author decision, set needs_followup=true and ask before editing it. Ordinary grammar corrections are not deviations. This is a finished manuscript: do not invent or rewrite content beyond the agreed scope. Never put commentary inside edited_text.";
             }
             $formattedInput = $formatting->encode($input, $formatting->ranges($chunk->segments ?? [], !$this->chunkId));
@@ -133,16 +158,7 @@ class EditChunk implements ShouldQueue
                 $payload = json_decode(preg_replace('/^```(?:json)?\s*|\s*```$/u', '', trim($editedText)), true);
                 if (is_array($payload) && ($payload['needs_followup'] ?? false) === true) {
                     if (!is_string($payload['question'] ?? null) || trim($payload['question']) === '') throw new \RuntimeException('suspicious_output');
-                    app(BrowserQueue::class)->commit($run->book->user_id, $this->token, function () use ($run, $chunk, $payload, $result) {
-                        $book = \App\Models\Book::lockForUpdate()->find($run->book_id);
-                        $locked = EditingRun::lockForUpdate()->find($run->id);
-                        $current = \App\Models\Chunk::lockForUpdate()->find($chunk->id);
-                        if (!$book || $book->active_run_id !== $run->id || !$locked?->isActive() || $current?->revision !== $chunk->revision) return;
-                        $question = mb_substr($payload['question'], 0, 4000);
-                        $locked->update(['status' => 'cancelled', 'tokens' => $locked->tokens + $result['tokens'], 'cost' => $locked->cost + $result['cost']]);
-                        $book->update(['editorial_stage' => 'awaiting_followup', 'editorial_question' => $question]);
-                        $book->editorialMessages()->create(['role' => 'assistant', 'kind' => 'followup', 'content' => '#'.($chunk->position + 1).' — '.$question]);
-                    });
+                    $this->pauseForQuestion($run, $chunk, $result, mb_substr($payload['question'], 0, 4000));
                     return;
                 }
                 if (!is_array($payload) || !is_string($payload['edited_text'] ?? null) || !is_string($payload['comment'] ?? null) || trim($payload['comment']) === '') throw new \RuntimeException('suspicious_output');
@@ -155,10 +171,12 @@ class EditChunk implements ShouldQueue
                 && (mb_strlen($previous) >= 80 || str_starts_with(ltrim(substr($output, strlen($previous))), trim($input)))) {
                 throw new \RuntimeException('suspicious_output');
             }
-            if (mb_strlen($output) < mb_strlen(trim($input)) * 0.45
-                || mb_strlen($output) > max(100, mb_strlen($input) * 2.5)
-                || str_starts_with($output, '```')) {
-                throw new \RuntimeException('suspicious_output');
+            $guard = app(LargeEditGuard::class);
+            if (str_starts_with($output, '```') || $output === '') throw new \RuntimeException('suspicious_output');
+            if (mb_strlen($output) < mb_strlen(trim($input)) * 0.45 || mb_strlen($output) > max(100, mb_strlen($input) * 2.5)) {
+                if (!$withComment) throw new \RuntimeException('suspicious_output');
+                $this->pauseForQuestion($run, $chunk, $result, $guard->question($run->book, null), true);
+                return;
             }
             // Models often trim outer whitespace; keep the exact inter-chunk separators.
             preg_match('/^\s*/u', $input, $leading);
@@ -170,6 +188,11 @@ class EditChunk implements ShouldQueue
             $segments = app(\App\Services\SourceFormatting::class)->chunk($run->book, $styledChunk);
             $segments = $formatting->apply($segments, $italicRanges, 'pending', 'ai');
             $segments = app(\App\Services\ParagraphSpacing::class)->reject($segments);
+            if ($sample = $guard->sample($input, $output)) {
+                if (!$withComment) throw new \RuntimeException('suspicious_output');
+                $this->pauseForQuestion($run, $chunk, $result, $guard->question($run->book, $sample), true, compact('output', 'segments'));
+                return;
+            }
             app(BrowserQueue::class)->commit($run->book->user_id, $this->token, function () use ($chunk, $output, $segments, $result, $comment) {
                 $locked = EditingRun::lockForUpdate()->find($this->runId);
                 if (!$locked || (!$this->chunkId && !$locked->isActive())) return;

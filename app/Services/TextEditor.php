@@ -54,6 +54,30 @@ class TextEditor
 
     public function diff(string $before, string $after): array
     {
+        $global = $this->tokenDiff($before, $after);
+        // Repeated words can anchor a match in the wrong paragraph. Prefer
+        // paragraph-local matches only when they preserve more unchanged text.
+        foreach ($global as $part) {
+            if ($part['type'] !== 'change' || !str_contains($part['before'].$part['after'], "\n\n")) continue;
+            $old = explode("\n\n", $before);
+            $new = explode("\n\n", $after);
+            if (count($old) !== count($new) || count($old) < 2) break;
+            $local = [];
+            foreach ($old as $i => $paragraph) {
+                if ($i) $local[] = ['type' => 'equal', 'before' => "\n\n", 'after' => "\n\n", 'status' => 'pending'];
+                if ($paragraph !== '' || $new[$i] !== '') {
+                    array_push($local, ...$this->tokenDiff($paragraph, $new[$i]));
+                }
+            }
+            $matched = static fn ($parts) => array_sum(array_map(static fn ($s) =>
+                $s['type'] === 'equal' ? mb_strlen($s['before']) : 0, $parts));
+            return $matched($local) > $matched($global) ? $local : $global;
+        }
+        return $global;
+    }
+
+    private function tokenDiff(string $before, string $after): array
+    {
         // Use the library's sequence diff on Unicode word/whitespace/punctuation tokens.
         $tokens = fn ($text) => preg_split('/(\s+|[\p{P}\p{S}])/u', $text, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY);
         $a = $tokens($before);

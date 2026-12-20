@@ -25,6 +25,10 @@ class EditorialWorkflow
     // Called with the account lease and book row locked. Chat never starts a second worker.
     public function apply(Book $book, array $data): void
     {
+        if ($book->editorial_stage === 'awaiting_followup' && isset($book->editorial_plan['held_edit'])) {
+            app(LargeEditGuard::class)->resolve($book, $data);
+            return;
+        }
         $action = $data['action'] ?? 'reply';
         if (in_array($action, ['inspect','not_found','locate'])) {
             if ($book->editorial_stage === 'editing') $book->update(['editorial_stage' => 'paused']);
