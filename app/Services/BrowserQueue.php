@@ -72,6 +72,8 @@ class BrowserQueue
     private function next(int $userId): ?array
     {
         $books = Book::where('user_id', $userId);
+        $message = \App\Models\EditorialMessage::whereIn('book_id', (clone $books)->select('id'))->where('status', 'pending')->orderBy('id')->first();
+        if ($message) return ['kind' => 'chat', 'book_id' => $message->book_id, 'title' => $message->book->title, 'message_id' => $message->id];
         $priority = \App\Models\Chunk::whereIn('editing_run_id', (clone $books)->select('active_run_id'))
             ->whereNotNull('review_settings')->whereNull('review_error')->orderBy('updated_at')->orderBy('id')->first();
         if ($priority) {
@@ -83,8 +85,6 @@ class BrowserQueue
         if ($book = (clone $books)->where('metadata_status', 'pending')->orderBy('id')->first()) {
             return ['kind' => 'metadata', 'book_id' => $book->id, 'title' => $book->title];
         }
-        $message = \App\Models\EditorialMessage::whereIn('book_id', (clone $books)->select('id'))->where('status', 'pending')->orderBy('id')->first();
-        if ($message) return ['kind' => 'chat', 'book_id' => $message->book_id, 'title' => $message->book->title, 'message_id' => $message->id];
         $run = EditingRun::whereIn('id', (clone $books)->select('active_run_id'))
             ->whereIn('status', ['queued', 'running'])->orderBy('id')->first();
         if ($run) {

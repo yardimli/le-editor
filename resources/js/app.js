@@ -25,8 +25,8 @@ if (scrollToTop) {
     });
     updateScrollButton();
 }
-async function request(url, method = 'GET', data) {
-    const response = await fetch(url, { method, credentials: 'same-origin', headers: {
+async function request(url, method = 'GET', data, signal) {
+    const response = await fetch(url, { method, signal, credentials: 'same-origin', headers: {
         Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf,
     }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
     const result = await response.json().catch(() => ({}));

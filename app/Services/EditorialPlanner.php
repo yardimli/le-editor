@@ -52,6 +52,7 @@ PROMPT;
         $history = $book->original_formatting['revisions'] ?? [];
         $first = $book->original_formatting['start_paragraph'] ?? $history['start'] ?? 1;
         if ($book->canResumeEditing()) {
+            $system .= "\nChat has interrupted editing. Stay paused while discussing the manuscript, answering questions or revising instructions. Explicitly tell the user editing is paused if relevant. Only resume when the user clearly asks to continue, or start a new pass when explicitly requested.";
             $system .= "\nThere is a paused pass. If the user asks to continue it, use resume WITHOUT a target and retain the existing prompt unless instructions changed. This continues the first unfinished block. Only use a new target if the user explicitly changes the starting point or scope.";
         }
         if (!empty($book->original_formatting['start_pending'])) {

@@ -78,7 +78,13 @@ class BookController extends Controller
             $content = trim($data['content'] ?? '');
             abort_if($content === '' && $locked->editorial_stage !== 'awaiting_consent', 422, __('editor.chat_message_required'));
             // Fence an in-flight edit before interpreting a possible stop or new instruction.
-            if ($locked->activeRun?->isActive()) $locked->activeRun->update(['status' => 'cancelled']);
+            if ($locked->activeRun?->isActive()) {
+                $locked->activeRun->update(['status' => 'cancelled']);
+                $locked->update(['editorial_stage' => 'paused']);
+            }
+            // A priority re-review is scheduled independently of the run status.
+            $locked->activeRun?->chunks()->whereNotNull('review_settings')->whereNull('review_error')
+                ->update(['review_settings' => null]);
             $user->forceFill(['llm_paused' => false, 'llm_lease' => null, 'llm_lease_until' => null])->save();
             $locked->editorialMessages()->create(['role' => 'user', 'content' => $content, 'status' => 'pending']);
         });

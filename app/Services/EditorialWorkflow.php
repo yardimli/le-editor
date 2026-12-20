@@ -49,10 +49,6 @@ class EditorialWorkflow
             $book->promptRevisions()->create(['prompt' => $data['prompt'], 'reason' => 'chat']);
             if ($book->activeRun && !$book->activeRun->completed_chunks && $action !== 'pass') $book->activeRun->update(['prompt' => $data['prompt']]);
         }
-        if ($action === 'reply' && $book->editorial_stage === 'editing') {
-            if (empty($data['suggestions'])) $book->activeRun?->update(['status' => 'queued']);
-            else $book->update(['editorial_stage' => 'paused']);
-        }
         if ($action === 'plan') {
             $book->update(['title' => $data['title'], 'author' => $data['author'] ?? null,
                 'language' => $data['language'], 'editorial_genre' => $data['genre'],

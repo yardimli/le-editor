@@ -227,6 +227,8 @@ export function startBookEditor({ $, $$, request, t }) {
         try {
             const scope = position?.scope() || {};
             await request(`${base}/chat`, 'POST', {content, ...scope});
+            window.dispatchEvent(new Event('queue-interrupt'));
+            followEditing(null);
             if ($('#chat-input').value === content) $('#chat-input').value = '';
             status(''); await refresh(true);
             window.dispatchEvent(new Event('queue-poll'));
@@ -246,7 +248,11 @@ export function startBookEditor({ $, $$, request, t }) {
     });
     $('#pause-work').addEventListener('click', async event => {
         event.target.disabled = true;
-        try { await request(`${base}/cancel`, 'POST', {}); await refresh(true); }
+        try {
+            await request(`${base}/cancel`, 'POST', {});
+            window.dispatchEvent(new Event('queue-interrupt'));
+            await refresh(true);
+        }
         catch (error) { status(error.message); }
         finally { event.target.disabled = false; }
     });

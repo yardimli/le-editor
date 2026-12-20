@@ -510,6 +510,31 @@ class EditorialConversationTest extends TestCase
         }
     }
 
+    public function test_chat_interrupts_an_inflight_edit_and_stays_paused_after_answering(): void
+    {
+        $book = $this->book();
+        app(EditorialWorkflow::class)->start($book, 'original');
+        $run = $book->fresh()->activeRun;
+        $queue = app(BrowserQueue::class);
+        $this->answer(['edited_text' => 'Late edit.', 'comment' => 'Too late.'], function () use ($book, $queue) {
+            $this->postJson("/books/{$book->id}/chat", ['content' => 'What is your plan?'])->assertOk();
+            $this->assertSame('paused', $book->fresh()->editorial_stage);
+            $this->assertSame('chat', $queue->state($book->user_id)['task']['kind']);
+            $this->assertFalse($queue->state($book->user_id)['working']);
+        });
+        $queue->step($book->user_id);
+        $this->assertNull($run->chunks()->first()->output);
+        $this->answer(['action' => 'reply', 'message' => 'I am preserving the voice.']);
+        $queue->step($book->user_id);
+        $this->assertSame('I am preserving the voice.', $book->editorialMessages()->latest('id')->first()->content);
+        $this->assertSame('cancelled', $run->fresh()->status);
+        $this->assertTrue($book->fresh()->canResumeEditing());
+        $this->assertNull($queue->state($book->user_id)['task']);
+        $this->send($book, 'Please continue', ['action' => 'resume']);
+        $this->assertSame('queued', $run->fresh()->status);
+        $this->assertSame(0, $run->fresh()->completed_chunks);
+    }
+
     public function test_pause_button_fences_pending_response_and_chat_can_resume(): void
     {
         $book = $this->book(); app(EditorialWorkflow::class)->start($book, 'original');

@@ -1,6 +1,11 @@
 export function startBrowserQueue({ $, request, t, window, document, setInterval, pollState }) {
     const dialog = $('#queue-dialog');
-    let polling = false, stepping = false, leaving = false, offline = false, generation = 0, lastKind = null;
+    let polling = false, step = null, leaving = false, offline = false, generation = 0, lastKind = null;
+    function interrupt() {
+        generation++;
+        step?.abort();
+        step = null;
+    }
     function render(queue) {
         const task = queue.task;
         const learning = !queue.paused && task?.kind === 'learning';
@@ -47,9 +52,10 @@ export function startBrowserQueue({ $, request, t, window, document, setInterval
             if (epoch !== generation || leaving) return;
             render(queue);
             // Polling remains available while the long completion request is running.
-            if (!stepping && !queue.paused && !queue.working && queue.task) {
-                stepping = true;
-                request('/queue/step', 'POST', {}).then(result => {
+            if (!step && !queue.paused && !queue.working && queue.task) {
+                const controller = new AbortController();
+                step = controller;
+                request('/queue/step', 'POST', {}, controller.signal).then(result => {
                     if (epoch === generation && !leaving) render(result);
                 }).catch(error => {
                     if (epoch === generation && !leaving) {
@@ -59,9 +65,10 @@ export function startBrowserQueue({ $, request, t, window, document, setInterval
                         $('#queue-notice-text').textContent = t('queue_connection');
                         $('#header-ai-status').textContent = t('queue_connection');
                     }
-                }).finally(() => { stepping = false; });
+                }).finally(() => { if (step === controller) step = null; });
             }
         } catch (error) {
+            if (epoch !== generation || leaving) return;
             $('#queue-error').textContent = error.message;
             $('#queue-notice').classList.remove('hidden');
             $('#queue-notice-text').textContent = t('queue_connection');
@@ -95,6 +102,8 @@ export function startBrowserQueue({ $, request, t, window, document, setInterval
     window.addEventListener('pageshow', () => { const returning = leaving; leaving = false; if (returning) tick(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
     window.addEventListener('online', () => { offline = false; tick(); });
+    // The chat POST has revoked the previous worker's lease on the server.
+    window.addEventListener('queue-interrupt', interrupt);
     window.addEventListener('queue-poll', () => { offline = false; tick(); });
     setInterval(tick, 3000);
     tick();

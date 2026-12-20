@@ -20,12 +20,12 @@ class Element {
 }
 function descendants(node) { return node.children.flatMap(child => [child, ...descendants(child)]); }
 function harness(wordMarks = []) {
-    const root = new Element(), calls = [];
+    const root = new Element(), calls = [], events = [];
     const $ = selector => root.querySelector(selector);
     const boxes = () => descendants($('#chat-messages')).filter(el => el.tag === 'input');
     const state = {tokens: {}, title: 'Book', editorial_stage: 'awaiting_consent', chat: [], chunks: [{id: 1, revision: 1, position: 0, status: 'completed', segments: [{type:'replace', before:'Old', after:'New', status:'pending'}]}]};
     const context = vm.createContext({URLSearchParams, Event, document:{createElement: tag => new Element(tag)},
-        window:{leBook:{id:1,wordMarks}, addEventListener(){}, dispatchEvent(){}}, appendFormatted:(el,text)=>el.textContent=text, sliceRanges:()=>[], sliceStyles:()=>[]});
+        window:{leBook:{id:1,wordMarks}, addEventListener(){}, dispatchEvent(e){ events.push(e.type); }}, appendFormatted:(el,text)=>el.textContent=text, sliceRanges:()=>[], sliceStyles:()=>[]});
     const source = readFileSync(new URL('../resources/js/book-editor.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace('export function startBookEditor', 'function startBookEditor');
     vm.runInContext(source, context);
     const editor = context.startBookEditor({$, $$: () => boxes(), t: key => key, request: async (url, method, data) => {
@@ -37,8 +37,23 @@ function harness(wordMarks = []) {
         }
         return structuredClone(state);
     }});
-    return {$, boxes, editor, state, calls};
+    return {$, boxes, editor, state, calls, events};
 }
+
+test('sending a question during a running edit interrupts the queue and starts chat', async () => {
+    const h = harness();
+    h.state.editorial_stage = 'editing';
+    h.state.run = {id: 7, status: 'running'};
+    await h.editor.poll();
+    const input = h.$('#chat-input');
+    input.value = 'Why did you change this sentence?';
+    input.listeners.input();
+    assert.equal(h.$('#chat-send').disabled, false);
+    await h.$('#chat-form').listeners.submit({preventDefault(){}});
+    assert.deepEqual(h.events, ['queue-interrupt', 'queue-poll']);
+    assert.equal(h.state.chat[0].status, 'pending');
+    assert.equal(h.$('#chat-send').disabled, true);
+});
 
 test('editing follows the eligible block once per change and clears on pause without new chunks', async () => {
     const h = harness();

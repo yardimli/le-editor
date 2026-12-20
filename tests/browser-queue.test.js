@@ -17,6 +17,7 @@ function surface() {
 }
 function setup(initial) {
     let state = initial, finishStep, timer;
+    const steps = [];
     const elements = new Map(), calls = [];
     const window = surface(), document = surface();
     const $ = id => {
@@ -25,19 +26,42 @@ function setup(initial) {
     };
     startBrowserQueue({
         $, window, document, t: key => key, setInterval: fn => { timer = fn; },
-        request: async url => {
+        request: async (url, method, data, signal) => {
             calls.push(url);
-            if (url === '/queue/step') return new Promise(resolve => { finishStep = resolve; });
+            if (url === '/queue/step') return new Promise(resolve => {
+                finishStep = resolve;
+                steps.push({resolve, signal});
+            });
             if (url === '/queue/cancel') state = { ...state, paused: true, working: false };
             if (url === '/queue/resume') state = { ...state, paused: false, working: false };
             return state;
         },
     });
-    return { $, calls, window, document, tick: () => timer(),
+    return { $, calls, steps, window, document, tick: () => timer(),
         finish: result => finishStep(result), setState: result => { state = result; } };
 }
 const active = { paused: false, working: false,
     task: { kind: 'editing', title: 'Book', completed: 1, total: 3 } };
+
+test('chat takes over immediately and a late edit response cannot reset the new worker', async () => {
+    const ui = setup(active);
+    await flush();
+    const edit = ui.steps[0];
+    ui.setState({...active, task: { kind: 'chat', message_id: 42 }});
+    ui.window.emit('queue-interrupt');
+    ui.window.emit('queue-poll');
+    await flush();
+    assert.equal(edit.signal.aborted, true);
+    assert.equal(ui.steps.length, 2);
+    edit.resolve(active);
+    await flush();
+    assert.equal(ui.window.leQueueState.task.kind, 'chat');
+    await ui.tick();
+    assert.equal(ui.steps.length, 2);
+    ui.finish({...active, task: null});
+    await flush();
+    assert.equal(ui.window.leQueueState.task, null);
+});
 
 test('prompt learning uses the header without interrupting review with a modal', async () => {
     const ui = setup({ ...active, task: { kind: 'learning', title: 'Book' } });
