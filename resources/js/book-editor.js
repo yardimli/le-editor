@@ -52,6 +52,31 @@ export function startBookEditor({ $, $$, request, t }) {
         if (state.editorial_stage !== 'awaiting_followup') return null;
         return state.chat?.findLast(item => item.role === 'assistant' && item.kind === 'followup');
     }
+    const reminder = $('#reply-reminder');
+    let remindedId;
+    function updateReminder() {
+        const question = currentQuestion();
+        if (!question || state.chat.some(item => item.status === 'pending')) {
+            if (reminder.open) reminder.close();
+            return;
+        }
+        if (remindedId === question.id || $('#reading-dialog')?.open) return;
+        $('#reply-question').textContent = question.content;
+        $('#reply-question').scrollTop = 0;
+        reminder.returnValue = '';
+        if (!reminder.open) reminder.showModal();
+        remindedId = question.id;
+    }
+    $('#reading-dialog').addEventListener('close', updateReminder);
+    reminder.addEventListener('close', () => {
+        if (!currentQuestion()) return;
+        if (reminder.returnValue === 'review') jumpToQuestion();
+        if (reminder.returnValue === 'reply') {
+            const log = $('#chat-messages');
+            log.scrollTop = log.scrollHeight;
+            $('#chat-input').focus();
+        }
+    });
     function jumpToQuestion() {
         if (!questionCard || $('#reading-dialog')?.open) return;
         const behavior = scrollBehavior();
@@ -223,10 +248,10 @@ export function startBookEditor({ $, $$, request, t }) {
         const run = state.run, total = run?.total_chunks || state.chunk_count || 1;
         const completed = run?.completed_chunks || 0;
         $('#work-progress').value = Math.round(completed / total * 100);
-        const label = state.can_resume ? 'editing_paused' : state.editorial_stage === 'awaiting_followup' ? 'chat_waiting_answer' : run?.status || 'no_run';
+        const label = run?.status === 'failed' ? 'failed' : state.can_resume ? 'editing_paused' : state.editorial_stage === 'awaiting_followup' ? 'chat_waiting_answer' : run?.status || 'no_run';
         $('#work-label').textContent = `${t(label)} · ${completed} / ${total}`;
         $('#resume-work').classList.toggle('hidden', !state.can_resume);
-        $('#work-error').textContent = run?.error ? t(run.error) : '';
+        $('#work-error').title = $('#work-error').textContent = run?.error ? t(run.error) : '';
         $('#pause-work').classList.toggle('hidden', !['queued', 'running'].includes(run?.status) && !state.chat?.some(item => item.status === 'pending'));
     }
     function updateSend() {
@@ -284,6 +309,7 @@ export function startBookEditor({ $, $$, request, t }) {
             if (position && 'pending_start' in update && !savingStart) position.marker(update.pending_start);
             followEditing(update.queue);
             focusQuestion();
+            updateReminder();
             return update.queue;
         }).finally(() => {
             // Keep the queue's connection error and retry control accessible.

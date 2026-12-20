@@ -52,6 +52,9 @@ PROMPT;
         $history = $book->original_formatting['revisions'] ?? [];
         $first = $book->original_formatting['start_paragraph'] ?? $history['start'] ?? 1;
         if ($book->canResumeEditing()) {
+            if ($book->activeRun->status === 'failed') {
+                $system .= "\nThe previous edit failed without saving the unfinished block. For an explicit retry or continue request, use resume with no target. Preserve all approved instructions.";
+            }
             $system .= "\nChat has interrupted editing. Stay paused while discussing the manuscript, answering questions or revising instructions. Explicitly tell the user editing is paused if relevant. Only resume when the user clearly asks to continue, or start a new pass when explicitly requested.";
             $system .= "\nThere is a paused pass. If the user asks to continue it, use resume WITHOUT a target and retain the existing prompt unless instructions changed. This continues the first unfinished block. Only use a new target if the user explicitly changes the starting point or scope.";
         }
@@ -76,7 +79,7 @@ PROMPT;
             'yellow_examples' => $styles->yellowNotes($source, array_slice($yellow, 0, 32), 0, 240),
             'yellow_in_excerpt' => $planning ? $styles->yellowNotes($excerpt, $yellow, mb_strlen($source) - mb_strlen(ltrim($source))) : [],
             'chosen_instructions' => $book->prompt, 'stage' => $book->editorial_stage,
-            'run' => $book->activeRun?->only(['status', 'completed_chunks', 'total_chunks']),
+            'run' => $book->activeRun?->only(['status', 'completed_chunks', 'total_chunks', 'error']),
             'restart_source' => $book->restart_source, 'followup_question' => $book->editorial_question,
             'conversation' => array_reverse($pairs), 'last_assistant_message' => $latest?->content,
             'current_message' => $message?->content,
@@ -119,6 +122,9 @@ PROMPT;
             $data['suggestions'] = [];
         }
         $action = $data['action'] ?? 'reply';
+        if ($book->editorial_stage === 'awaiting_followup' && in_array($action, ['resume', 'start']) && !$target) {
+            $data['resolved_answer'] = ['question' => $book->editorial_question, 'answer' => $message->content];
+        }
         $missing = ['action' => 'not_found', 'suggestions' => [],
             'message' => trans('editor.location_missing', [], $book->user->locale)];
         if ($action === 'not_found') return $missing;

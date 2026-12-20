@@ -14,6 +14,14 @@ class ReasoningBudgetTest extends TestCase {
         $this->assertSame(1024 + 10000, $api->editingBudget([], 'text', '')['max_tokens']);
         $this->assertSame([], $api->editingBudget([], 'text', '')['reasoning']);
     }
+    public function test_editor_can_trim_the_extra_margin_but_never_the_required_response(): void {
+        $api = new OpenRouter;
+        $model = ['max_output' => 4096, 'context_length' => 6500];
+        $this->assertSame(3244, $api->editingBudget($model, str_repeat('a', 6000), '', 'low', 3000, true)['max_tokens']);
+        $this->expectExceptionMessage('chunk_too_large');
+        $api->editingBudget($model, str_repeat('a', 6000), '', 'low', 4000, true);
+    }
+
     public function test_effort_uses_supported_values_and_respects_model_limits(): void {
         $api = new OpenRouter;
         $model = ['reasoning' => ['supported_efforts' => ['medium', 'high']]];

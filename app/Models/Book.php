@@ -17,7 +17,7 @@ class Book extends Model
     public function canResumeEditing(): bool
     {
         $run = $this->activeRun;
-        return $run && $run->status === 'cancelled'
+        return $run && in_array($run->status, ['cancelled', 'failed'], true)
             && in_array($this->editorial_stage, ['paused', 'editing'], true)
             && $run->completed_chunks < $run->total_chunks
             && trim($run->prompt ?? '') !== ''

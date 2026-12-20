@@ -78,8 +78,15 @@ class EditorialWorkflow
                 return;
             }
             if (in_array($book->editorial_stage, ['awaiting_consent', 'clarifying', 'restart_choice', 'restart_confirmation'])) return;
-            if ($book->editorial_stage === 'awaiting_followup' && empty($data['prompt'])) return;
+            if ($book->editorial_stage === 'awaiting_followup' && empty($data['prompt']) && empty($data['resolved_answer'])) return;
             $run = $book->activeRun;
+            if ($run && isset($data['resolved_answer'])) {
+                $id = $run->chunks()->where('status', 'pending')->value('id');
+                $plan = $book->editorial_plan ?? [];
+                if (($plan['decisions']['chunk'] ?? null) !== $id) $plan['decisions'] = ['chunk' => $id, 'answers' => []];
+                $plan['decisions']['answers'][] = $data['resolved_answer'];
+                $book->update(['editorial_plan' => $plan]);
+            }
             if (!empty($book->original_formatting['pending_target'])) {
                 $this->start($book, 'current');
                 return;

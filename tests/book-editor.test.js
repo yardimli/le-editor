@@ -15,6 +15,9 @@ class Element {
     replaceChildren(...children) { this.children = children; }
     addEventListener(event, fn) { this.listeners[event] = fn; }
     remove() {}
+    showModal() { this.open = true; this.opens = (this.opens || 0) + 1; }
+    close(value = '') { this.open = false; this.returnValue = value; this.listeners.close?.(); }
+    focus() { this.focused = true; }
     scrollIntoView(options) { this.scrolls = (this.scrolls || 0) + 1; this.scrollOptions = options; }
     requestSubmit() { this.submitted = (this.submitted || 0) + 1; }
 }
@@ -99,6 +102,47 @@ test('a question without a matching quote focuses the block without taking over 
     h.$('#reading-dialog').open = false;
     descendants(h.$('#chat-messages')).find(n => n.tag === 'button').listeners.click();
     assert.equal(card.scrolls, 1);
+});
+
+test('reply reminder shows once per editing question, keeps drafts and never resumes the run', async () => {
+    const h = harness(), dialog = h.$('#reply-reminder'), input = h.$('#chat-input');
+    input.value = 'My draft';
+    h.state.editorial_stage = 'paused';
+    await h.editor.poll();
+    assert.equal(dialog.opens, undefined);
+    h.state.editorial_stage = 'awaiting_followup';
+    const question = {id: 10, role: 'assistant', kind: 'followup', status: 'complete', content: '#1 — Keep the repetition?'};
+    h.state.chat = [question];
+    await h.editor.poll();
+    assert.equal(dialog.open, true);
+    assert.equal(h.$('#reply-question').textContent, question.content);
+    dialog.close('reply');
+    assert.equal(input.focused, true);
+    assert.equal(input.value, 'My draft');
+    await h.editor.poll();
+    assert.equal(dialog.opens, 1);
+    assert.equal(dialog.open, false);
+    h.state.chat.push({...question, id: 11, content: '#1 — Keep the punctuation?'});
+    await h.editor.poll();
+    assert.equal(dialog.opens, 2);
+    const card = h.$('#book-blocks').children[0], previous = card.scrolls;
+    dialog.close('review');
+    assert.equal(card.scrolls, previous + 1);
+    assert.equal(h.calls.some(call => call.method === 'POST'), false);
+});
+
+test('reminder waits for the reading dialog and closes if answered elsewhere', async () => {
+    const h = harness(), dialog = h.$('#reply-reminder'), reading = h.$('#reading-dialog');
+    reading.open = true;
+    h.state.editorial_stage = 'awaiting_followup';
+    h.state.chat = [{id: 2, role: 'assistant', kind: 'followup', status: 'complete', content: '#1 — Keep the repetition?'}];
+    await h.editor.poll();
+    assert.equal(dialog.opens, undefined);
+    reading.close();
+    assert.equal(dialog.open, true);
+    h.state.editorial_stage = 'editing';
+    await h.editor.poll();
+    assert.equal(dialog.open, false);
 });
 
 test('sending a question during a running edit interrupts the queue and starts chat', async () => {

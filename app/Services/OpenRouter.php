@@ -96,7 +96,7 @@ class OpenRouter
         return $prices[$model] ?? null;
     }
 
-    public function editingBudget(array $model, string $input, string $system, string $level = 'low', ?int $visibleTokens = null): array
+    public function editingBudget(array $model, string $input, string $system, string $level = 'low', ?int $visibleTokens = null, bool $flexibleMargin = false): array
     {
         $visible = $visibleTokens ?? max(1024, (int) ceil(mb_strlen($input) / 2));
         $thinking = 0; $reasoning = [];
@@ -121,6 +121,12 @@ class OpenRouter
         }
         $total = $visible + $thinking + 10000;
         $estimatedInput = (int) ceil(mb_strlen($system.$input) / 2);
+        if ($flexibleMargin) {
+            // Trim only the optional 10k cushion, never the estimated completion itself.
+            if (!empty($model['context_length'])) $total = min($total, $model['context_length'] - $estimatedInput - 256);
+            if (!empty($model['max_output'])) $total = min($total, $model['max_output']);
+            if ($total < $visible + $thinking) throw new RuntimeException('chunk_too_large');
+        }
         if ((!empty($model['context_length']) && $estimatedInput + $total > $model['context_length'])
             || (!empty($model['max_output']) && $total > $model['max_output'])) {
             throw new RuntimeException('chunk_too_large');

@@ -33,6 +33,15 @@
         </form>
     </aside>
 </div>
+<dialog id="reply-reminder" class="editor-dialog" aria-labelledby="reply-title" aria-describedby="reply-detail reply-question">
+    <h2 id="reply-title">{{ __('editor.chat_waiting_answer') }}</h2>
+    <p id="reply-detail" class="mt-2 text-sm">{{ __('editor.reply_needed') }}</p>
+    <blockquote id="reply-question" class="mt-4 max-h-[40dvh] overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-3"></blockquote>
+    <form method="dialog" class="dialog-actions">
+        <button type="submit" value="review" class="button-secondary">{{ __('editor.show_question_block') }}</button>
+        <button type="submit" value="reply" class="button" autofocus>{{ __('editor.reply_in_chat') }}</button>
+    </form>
+</dialog>
 <dialog id="reading-dialog" class="editor-dialog" aria-labelledby="reading-title" aria-describedby="reading-detail">
     <h2 id="reading-title"></h2>
     <p id="reading-detail" class="mt-2 text-sm"></p>

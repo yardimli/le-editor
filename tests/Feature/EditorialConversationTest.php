@@ -472,6 +472,71 @@ class EditorialConversationTest extends TestCase
         $this->assertNotNull($guard->sample($before, $a));
     }
 
+    private function blockResponse(Book $book, string $text, ?\Closure $check = null): void
+    {
+        $this->mock(OpenRouter::class, function ($mock) use ($text, $check) {
+            $mock->shouldReceive('model')->andReturn(['id' => 'test/model']);
+            $mock->shouldReceive('editingBudget')->andReturn(['max_tokens' => 8000, 'reasoning' => []]);
+            $mock->shouldReceive('complete')->once()->andReturnUsing(function (...$args) use ($text, $check) {
+                if ($check) $check($args[2]);
+                if ($text === 'incomplete_output') throw new \RuntimeException($text);
+                return ['text' => $text, 'tokens' => 15, 'cost' => 0.001];
+            });
+        });
+        app(BrowserQueue::class)->step($book->user_id);
+    }
+
+    public function test_failed_edit_resumes_and_accepts_matching_plain_manuscript_without_json(): void
+    {
+        $book = $this->book();
+        $text = "Sokağın ucunda durdum ve etrafa baktım.\n\nHava kararmıştı ama hâlâ yürüyordum.";
+        $book->update(['original_text' => $text, 'text' => $text]);
+        app(EditorialWorkflow::class)->start($book, 'original');
+        $run = $book->fresh()->activeRun;
+        $run->update(['status' => 'failed', 'error' => 'suspicious_output']);
+        $this->assertTrue($book->fresh()->canResumeEditing());
+        $this->postJson("/books/{$book->id}/resume", ['run_id' => $run->id])->assertOk();
+        $edited = str_replace(' ama', ', ama', $text);
+        $this->blockResponse($book, $edited);
+        $this->assertSame($edited, $run->chunks()->first()->output);
+        $this->assertSame('completed', $run->fresh()->status);
+    }
+
+    public function test_followup_answers_survive_truncation_and_a_compact_retry(): void
+    {
+        $book = $this->book();
+        app(EditorialWorkflow::class)->start($book, 'original');
+        $run = $book->fresh()->activeRun;
+        foreach (['Change the first word?', 'Keep this ending?'] as $question) {
+            $this->answer(['needs_followup' => true, 'question' => $question]);
+            app(BrowserQueue::class)->step($book->user_id);
+            $this->send($book, 'Yes please', ['action' => 'resume', 'prompt' => 'Preserve voice.']);
+        }
+        $this->blockResponse($book, 'incomplete_output');
+        $this->assertSame('queued', $run->fresh()->status);
+        $this->assertNull($run->chunks()->first()->output);
+        $this->blockResponse($book, '{"replacements":[{"before":"Original","after":"Revised"}]}', function ($system) {
+            $this->assertStringContainsString('Change the first word?', $system);
+            $this->assertStringContainsString('Keep this ending?', $system);
+            $this->assertStringContainsString('replacements', $system);
+        });
+        $this->assertSame('Revised manuscript.', $run->chunks()->first()->output);
+        $this->assertSame('completed', $run->fresh()->status);
+    }
+
+    public function test_invalid_reply_retries_once_then_asks_without_committing(): void
+    {
+        $book = $this->book();
+        app(EditorialWorkflow::class)->start($book, 'original');
+        $run = $book->fresh()->activeRun;
+        $this->blockResponse($book, '{"edited_text":"partial');
+        $this->blockResponse($book, '{"replacements":[{"before":"missing","after":"wrong"}]}');
+        $this->assertSame('awaiting_followup', $book->fresh()->editorial_stage);
+        $this->assertSame('cancelled', $run->fresh()->status);
+        $this->assertNull($run->chunks()->first()->output);
+        $this->assertStringContainsString('retry or skip', $book->fresh()->editorial_question);
+    }
+
     public function test_deviation_does_not_commit_edits_and_answer_updates_prompt_before_resume(): void
     {
         $book = $this->book(); app(EditorialWorkflow::class)->start($book, 'original');

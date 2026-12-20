@@ -30,6 +30,8 @@ return [
     'large_edit' => "I paused before saving a large change. The block is unchanged. Here’s a sample.\n\nCurrent wording\n:before\n\nProposed wording\n:after\n\nShould I retry with minimal corrections, skip this block, or apply the full proposed edit to this block only?",
     'large_edit_unsafe' => 'The proposed edit changes the length of this block too much to apply safely. I left it unchanged. Should I retry with minimal corrections or skip this block?',
     'large_edit_empty' => '(no text)',
+    'reply_needed' => 'Editing is paused. Answer the editor’s question in chat to continue.',
+    'reply_in_chat' => 'Reply in chat',
     'show_question_block' => 'Go to block',
     'chat_waiting_answer' => 'Waiting for your answer',
     'chat_message_required' => 'Please type a reply.',
@@ -241,4 +243,8 @@ return [
     'analysis_again' => 'Create again',
     'read_summary' => 'Read summary',
     'read_logic' => 'Read logic review',
+    'block_reviewed' => 'Review of this block is complete.',
+    'block_retry' => 'I couldn’t save this block. I’ll keep the text intact and retry by requesting only the corrections.',
+    'block_retry_question' => 'This block is unchanged. Should I retry or skip this block and continue?',
+    'invalid_edit_response' => 'The model’s response could not be matched reliably to the manuscript.',
 ];

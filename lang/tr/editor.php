@@ -30,6 +30,8 @@ return [
     'large_edit' => "Kapsamlı bir değişikliği kaydetmeden önce durdum. Bu blokta henüz hiçbir değişiklik yapmadım. Bir örnek paylaşayım.\n\nMevcut metin\n:before\n\nÖnerilen metin\n:after\n\nYalnızca küçük düzeltmelerle yeniden deneyeyim mi, bu bloğu atlayayım mı, yoksa önerinin tamamını sadece bu blokta uygulayayım mı?",
     'large_edit_unsafe' => 'Önerilen düzenleme bu bloğun uzunluğunu çok fazla değiştiriyor. Metne dokunmadım. Yalnızca küçük düzeltmelerle yeniden deneyeyim mi, yoksa bu bloğu atlayayım mı?',
     'large_edit_empty' => '(metin yok)',
+    'reply_needed' => 'Düzenleme duraklatıldı. Devam etmek için editörün sorusunu sohbette yanıtlayın.',
+    'reply_in_chat' => 'Sohbette yanıtla',
     'show_question_block' => 'İlgili bloğa git',
     'chat_waiting_answer' => 'Yanıtınız bekleniyor',
     'chat_message_required' => 'Lütfen bir yanıt yazın.',
@@ -241,4 +243,8 @@ return [
     'analysis_again' => 'Yeniden oluştur',
     'read_summary' => 'Özeti oku',
     'read_logic' => 'Mantık incelemesini oku',
+    'block_reviewed' => 'Bu bloğun incelemesi tamamlandı.',
+    'block_retry' => 'Bu blok kaydedilemedi. Metni değiştirmeden yalnızca düzeltmeleri isteyerek yeniden deniyorum.',
+    'block_retry_question' => 'Bu blok değişmedi. Yeniden deneyeyim mi, yoksa bu bloğu atlayıp devam edeyim mi?',
+    'invalid_edit_response' => 'Modelin yanıtı metinle güvenli bir şekilde eşleştirilemedi.',
 ];
